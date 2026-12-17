@@ -17,5 +17,8 @@ export const icons = {
   pencil: svg('<path d="M4 20h4L19 9a2.8 2.8 0 0 0-4-4L4 16v4z"/><path d="M13.5 6.5l4 4"/>'),
   trash: svg('<path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3"/>'),
   newchat: svg('<path d="M12 20H5a1 1 0 0 1-1-1V6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v6"/><path d="M18 15v6M15 18h6"/>'),
+  mic: svg('<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/>', 'stroke-width="2"'),
+  close: svg('<path d="M6 6l12 12M18 6L6 18"/>'),
+  checkThin: svg('<path d="M5 12l5 5L20 7"/>', 'stroke-width="2.6"'),
   chev: svg('<path d="M9 18l6-6-6-6"/>', 'width="18" height="18"'),
 };
