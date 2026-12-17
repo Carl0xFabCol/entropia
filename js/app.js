@@ -15,7 +15,7 @@ import { makeBackup, backupFileName, readBackup, summarize, isEmpty } from './ba
 import { PROVIDERS, providerName, detectProvider, maskKey, loadAi, saveAi, clearAi, currentPick, preferredModel, addUsage, usageSummary } from './ai-keys.js';
 import { listModels, isFree, toolOnly } from './ai-providers.js';
 import { MAX_SECONDS, canRecord, pickTranscriber, voiceAvailable, startRecording, transcribeBlob, startDictation } from './ai-voice.js';
-import { runAgent, apply as applyAi, diffPatch, applyPatch, CONFIRM_MODES } from './ai-agent.js';
+import { runAgent, apply as applyAi, diffPatch, applyPatch, CONFIRM_MODES, CONTEXT_MODES } from './ai-agent.js';
 import { providerIcons } from './provider-icons.js';
 import { specialties, dueForCheck, checkModel, healthKey } from './ai-models.js';
 import { archiveCurrent, resumeSession, renameSession, deleteSession, sessionList, matchesSession, addMemory, removeMemory, editMemory, memoryBlock, MEMORY_LEN } from './ai-sessions.js';
@@ -695,7 +695,7 @@ function sheetSettings() {
     ${ui.installEvent ? '<button type="button" class="btn block" data-act="install">Instalar Entropía</button>' : ''}
     ${iosHint ? '<p class="hint">Para instalarla en iPhone: botón Compartir y luego «Añadir a pantalla de inicio».</p>' : ''}
     <button type="button" class="btn danger block" data-act="wipe">${ui.confirmWipe === 'all' ? 'Toca otra vez para borrar todo' : 'Borrar todos los datos'}</button>
-    <p class="hint" style="text-align:center">Entropía 0.8.0 · datos locales</p>
+    <p class="hint" style="text-align:center">Entropía 0.8.1 · datos locales</p>
   </div>`;
 }
 
@@ -996,6 +996,9 @@ function aiSection() {
     ${toggle}
     <div class="field"><div class="label">Pedir confirmación para</div>
       ${cselect({ id: 'ai-confirm', value: state.settings.aiConfirm || 'importantes', label: 'Pedir confirmación para', options: Object.entries(CONFIRM_MODES).map(([v, t]) => ({ value: v, label: t })) })}</div>
+    <div class="field"><div class="label">Datos que se envían en cada mensaje</div>
+      ${cselect({ id: 'ai-context', value: state.settings.aiContext || 'minimo', label: 'Datos que se envían en cada mensaje', options: Object.entries(CONTEXT_MODES).map(([v, t]) => ({ value: v, label: t })) })}</div>
+    <p class="hint">Con «Lo mínimo», la IA solo recibe tus objetivos, tus tareas, hoy, ayer y su memoria, y pide el historial o el detalle cuando la pregunta lo necesita: gasta menos tokens y envía menos datos. «Todo» va mejor con modelos que no usan bien las herramientas.</p>
     <p class="hint">Con «Solo los cambios importantes», el tema, los recordatorios, marcar tareas y la nota del día se aplican al momento; crear, editar, pausar, borrar y las vacaciones esperan a que pulses Aplicar. Lo aplicado se puede deshacer desde el chat.</p>
     <form data-form="ai-key" class="stack" autocomplete="off">
       <label for="k-key" class="label-sm">Añadir clave API</label>
@@ -1012,7 +1015,7 @@ function aiSection() {
       <span class="body"><span class="name">Memoria de la IA</span><span class="meta">${ai.memory?.length ? plural(ai.memory.length, 'recuerdo', 'recuerdos') : 'Nada todavía'}</span></span>
     </button></div>
     ${usageSection()}
-    <p class="hint">Las claves se guardan solo en este dispositivo y no van en la copia de seguridad. Las conversaciones y la memoria de la IA tampoco. Cuando hablas con la IA, tus objetivos, hábitos, marcas de los últimos 30 días, notas y su memoria se envían al proveedor que elijas; nada pasa por servidores de Entropía. Cada proveedor cobra el uso en tu cuenta.</p>
+    <p class="hint">Las claves se guardan solo en este dispositivo y no van en la copia de seguridad. Las conversaciones y la memoria de la IA tampoco. Cuando hablas con la IA, los datos que elijas arriba, su memoria y lo que consulte se envían al proveedor que elijas; nada pasa por servidores de Entropía. Cada proveedor cobra el uso en tu cuenta.</p>
   </div>`;
 }
 
@@ -1331,7 +1334,7 @@ function viewIa() {
     const intro = ai.chat.length ? '' : `
       <div class="card stack ai-intro">
         <p style="margin:0">Pídele que cree hábitos o eventos, que te cuente cómo vas o que ajuste la app. Cualquier cambio te lo propone y tú decides si aplicarlo. Recuerda lo importante de una conversación a otra.</p>
-        <p class="hint">Cuando escribes, tus objetivos, hábitos, marcas de los últimos 30 días y notas se envían a ${esc(providerName(k.provider))} con tu clave.</p>
+        <p class="hint">Cuando escribes, ${(state.settings.aiContext || 'minimo') === 'completo' ? 'tus objetivos, hábitos, marcas de los últimos 30 días y notas se envían' : 'tus objetivos, tareas y el día de hoy se envían (y lo que la IA consulte)'} a ${esc(providerName(k.provider))} con tu clave.</p>
         <div class="chips">${SUGGESTIONS.map((t) => `<button type="button" class="chip" data-act="ai-suggest" data-text="${esc(t)}">${esc(t)}</button>`).join('')}</div>
       </div>`;
     body = `
@@ -1524,6 +1527,7 @@ async function sendAi(raw, retry = false) {
     const out = await runAgent({
       provider: k.provider, key: k.key, model: pick.model, state: () => state, today, chat: ai.chat, signal: controller.signal,
       mode: state.settings.aiConfirm || 'importantes',
+      context: state.settings.aiContext || 'minimo',
       applyNow: (p) => { const ok = applyProposal(p, true); return ok ? { ok } : { error: p.error }; },
       memory: {
         block: memoryBlock(ai.memory),
@@ -1747,6 +1751,10 @@ document.addEventListener('cs-change', (e) => {
     cs.dataset.manual = e.detail ? '1' : '';
     const input = cs.closest('form').querySelector('[data-key-input]');
     if (input) onKeyInput(input);
+  }
+  if (cs.dataset.cs === 'ai-context') {
+    commit({ ...state, settings: { ...state.settings, aiContext: e.detail } });
+    toast('Guardado.');
   }
   if (cs.dataset.cs === 'ai-confirm') {
     commit({ ...state, settings: { ...state.settings, aiConfirm: e.detail } });

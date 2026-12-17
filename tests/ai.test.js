@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { detectProvider, maskKey, currentPick, preferredModel, loadAi, saveAi } from '../js/ai-keys.js';
-import { describe as describeProp, apply, buildContext, readDays, historyForModel, TOOLS, runAgent } from '../js/ai-agent.js';
+import { describe as describeProp, apply, buildContext, readDays, historyForModel, TOOLS, READ_TOOLS, runAgent } from '../js/ai-agent.js';
 import { emptyState, upsertItem, isPausedNow } from '../js/store.js';
 import { dayStats } from '../js/logic.js';
 
@@ -130,7 +130,7 @@ test('el agente convierte las llamadas en propuestas (con un proveedor simulado)
   const toolMsgs = sent[1].messages.filter((m) => m.role === 'tool');
   assert.equal(toolMsgs.length, 3);
   assert.ok(toolMsgs[2].content.includes('error'));
-  assert.equal(sent[0].tools.length, TOOLS.length);
+  assert.equal(sent[0].tools.length, TOOLS.length + READ_TOOLS.length);
 });
 
 import { isFree, friendly, listModels } from '../js/ai-providers.js';
