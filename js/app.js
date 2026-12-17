@@ -215,7 +215,7 @@ function nav(current) {
   return `
     ${fab}
     <nav class="tabs ${state.settings.ai ? 'five' : 'four'}" aria-label="Secciones"><div class="inner">
-      ${tab('hoy', 'Hoy', icons.sun)}${state.settings.ai ? tab('ia', 'IA', icons.spark) : ''}${tab('mapa', 'Mapa', icons.grid)}${tab('proyectos', 'Proyectos', icons.folder)}${tab('finanzas', 'Finanzas', icons.wallet)}
+      ${tab('hoy', 'Hoy', icons.sun)}${tab('mapa', 'Mapa', icons.grid)}${state.settings.ai ? tab('ia', 'IA', icons.spark) : ''}${tab('proyectos', 'Proyectos', icons.folder)}${tab('finanzas', 'Finanzas', icons.wallet)}
     </div></nav>`;
 }
 
