@@ -1,0 +1,11 @@
+{
+  "name": "entropia",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Entropía: tus días como casillas de color. PWA de hábitos y objetivos.",
+  "type": "module",
+  "scripts": {
+    "start": "npx --yes serve -l 5173 .",
+    "test": "node --test"
+  }
+}

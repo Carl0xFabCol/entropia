@@ -1,0 +1,942 @@
+import {
+  todayKey, addDays, weekday, fromKey, longDate, shortDate, capitalize, daysInMonth,
+  MONTHS, WEEKDAY_INITIALS,
+} from './dates.js';
+import {
+  PALETTES, GOAL_COLORS, dayStats, level, canEdit, yearStats, daySummary, progress, toCSV, daysOn,
+} from './logic.js';
+import {
+  load, save, clear, normalize, emptyState, uid, setLog, upsertGoal, deleteGoal, upsertItem,
+  removeItem, togglePause, isPausedNow,
+} from './store.js';
+import { icons } from './icons.js';
+import * as reminders from './reminders.js';
+
+// ——— Estado ———
+let state = load();
+let today = todayKey();
+const ui = {
+  hoyDay: today,
+  mapYear: fromKey(today).getFullYear(),
+  mapGoal: null,
+  mapSel: today,
+  sheet: null,
+  onb: { step: 0, goal: '', picks: new Set(['leer', 'agua']), custom: '', reminder: '21:00' },
+  confirmWipe: false,
+  installEvent: null,
+};
+
+const app = document.getElementById('app');
+const sheetRoot = document.getElementById('sheet');
+
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+const pctText = (p) => `${Math.round(p * 100)} %`;
+const goalById = (id) => state.goals.find((g) => g.id === id);
+const paletteOf = (goal) => PALETTES[goal?.color] || PALETTES.ambar;
+const paletteVars = (pal) => pal.steps.map((c, i) => `--p${i}:${c}`).join(';');
+
+function commit(next) {
+  state = next;
+  save(state);
+  render();
+  reminders.schedule(state.settings, () => dayStats(state, today, today));
+}
+
+function route() {
+  const r = location.hash.replace(/^#\/?/, '');
+  return ['hoy', 'mapa', 'objetivos'].includes(r) ? r : 'hoy';
+}
+
+function toast(text) {
+  document.querySelector('.toast')?.remove();
+  const el = document.createElement('div');
+  el.className = 'toast';
+  el.setAttribute('role', 'status');
+  el.textContent = text;
+  document.body.append(el);
+  setTimeout(() => el.remove(), 2400);
+}
+
+// ——— Piezas comunes ———
+function cellClass(st, key, extra = '') {
+  let c = 'cell';
+  if (st.kind === 'future') c += ' future';
+  else if (st.kind === 'none') c += ' none';
+  else if (st.kind === 'done') c += ` l${level(st.pct)}`;
+  if (key === today) c += ' today';
+  return `${c} ${extra}`.trim();
+}
+
+function statusText(st) {
+  if (st.kind === 'rest') return 'Descanso: nada programado';
+  if (st.kind === 'none') return 'Por venir: nada programado';
+  if (st.kind === 'future') return `Por venir: ${st.total} ${st.total === 1 ? 'tarea programada' : 'tareas programadas'}`;
+  return `${pctText(st.pct)} · ${st.complete} de ${st.total} ${st.total === 1 ? 'tarea' : 'tareas'}`;
+}
+
+function itemMeta(it) {
+  const goal = goalById(it.goalId);
+  const kind = it.kind === 'habit' ? 'Hábito' : 'Evento';
+  return `${kind} · ${goal ? esc(goal.name) : 'Sin objetivo'}`;
+}
+
+function scheduleText(it) {
+  if (it.kind === 'event') return capitalize(longDate(it.date));
+  const days = daysOn(it, today);
+  if (days.length === 7) return 'Todos los días';
+  if (days.join() === '0,1,2,3,4') return 'De lunes a viernes';
+  if (days.join() === '5,6') return 'Fines de semana';
+  return days.map((d) => WEEKDAY_INITIALS[d]).join(' · ');
+}
+
+function taskRow(it, key, value, editable) {
+  const p = progress(it, value);
+  const done = p >= 1;
+  if (it.target) {
+    const v = value || 0;
+    return `
+      <div class="task ${done ? 'done' : ''} ${editable ? '' : 'readonly'}" ${editable ? `data-press="${it.id}" data-day="${key}"` : ''}>
+        <div class="check qty num" aria-hidden="true">${v}/${it.target}</div>
+        <div class="body">
+          <div class="name">${esc(it.name)}</div>
+          <div class="meta">${v} de ${it.target} ${esc(it.unit)} · ${itemMeta(it)}</div>
+        </div>
+        ${editable ? `<button type="button" class="plus" data-act="inc" data-id="${it.id}" data-day="${key}" aria-label="Sumar 1 a ${esc(it.name)} (mantén pulsado para escribir la cantidad)">+</button>` : ''}
+      </div>`;
+  }
+  const inner = `
+    <div class="check" aria-hidden="true">${done ? icons.check : ''}</div>
+    <div class="body">
+      <div class="name">${esc(it.name)}</div>
+      <div class="meta">${itemMeta(it)}</div>
+    </div>`;
+  return editable
+    ? `<button type="button" class="task ${done ? 'done' : ''}" data-act="toggle" data-id="${it.id}" data-day="${key}" aria-pressed="${done}">${inner}</button>`
+    : `<div class="task readonly ${done ? 'done' : ''}">${inner}</div>`;
+}
+
+function ring(st, celebrate) {
+  const c = 2 * Math.PI * 52;
+  const off = c * (1 - (st.kind === 'done' ? st.pct : 0));
+  const full = st.kind === 'done' && st.pct >= 1;
+  return `
+    <div class="ring ${full ? 'full' : ''} ${celebrate ? 'celebrate' : ''}">
+      <svg viewBox="0 0 120 120" role="img" aria-label="Cumplimiento: ${st.kind === 'rest' ? 'descanso' : pctText(st.pct)}">
+        <circle class="track" cx="60" cy="60" r="52" fill="none" stroke-width="10"/>
+        <circle class="bar" cx="60" cy="60" r="52" fill="none" stroke-width="10" stroke-linecap="round"
+          stroke-dasharray="${c.toFixed(1)}" stroke-dashoffset="${off.toFixed(1)}" ${off >= c - 0.1 ? 'opacity="0"' : ''}/>
+      </svg>
+      <div class="center">
+        <div class="pct num">${st.kind === 'rest' ? '—' : pctText(st.pct)}</div>
+        <div class="lbl">${st.kind === 'rest' ? 'descanso' : 'cumplido'}</div>
+      </div>
+    </div>`;
+}
+
+function nav(current) {
+  const tab = (id, label, icon) =>
+    `<a href="#/${id}" ${current === id ? 'aria-current="page"' : ''}>${icon}${label}</a>`;
+  return `
+    <button type="button" class="fab" data-act="new-item" aria-label="Añadir hábito o evento">${icons.plus}</button>
+    <nav class="tabs" aria-label="Secciones"><div class="inner">
+      ${tab('hoy', 'Hoy', icons.sun)}${tab('mapa', 'Mapa', icons.grid)}${tab('objetivos', 'Objetivos', icons.target)}
+    </div></nav>`;
+}
+
+// ——— Hoy ———
+let celebrateKey = null;
+
+function viewHoy() {
+  const yesterday = addDays(today, -1);
+  if (ui.hoyDay !== today && ui.hoyDay !== yesterday) ui.hoyDay = today;
+  const key = ui.hoyDay;
+  const st = dayStats(state, key, today);
+  const sum = daySummary(st);
+  const isToday = key === today;
+  const celebrate = celebrateKey === key;
+  celebrateKey = null;
+
+  let tasks;
+  if (!state.items.some((i) => !i.archived)) {
+    tasks = `<div class="card empty"><p>Aún no tienes hábitos ni eventos. Empieza por uno pequeño.</p>
+      <button type="button" class="btn primary" data-act="new-item">Crear el primero</button></div>`;
+  } else if (!st.items.length) {
+    tasks = `<div class="card empty"><p>${isToday ? 'Hoy' : 'Ayer'} no había nada programado. Descansar también es parte del año.</p></div>`;
+  } else {
+    tasks = st.items.map((it) => taskRow(it, key, st.log[it.id], true)).join('');
+  }
+
+  // Últimas 20 semanas, de lunes a domingo, terminando en la semana actual.
+  const start = addDays(today, -weekday(today) - 7 * 19);
+  let strip = '';
+  for (let i = 0; i < 140; i++) {
+    const k = addDays(start, i);
+    const s = dayStats(state, k, today);
+    strip += `<span class="${cellClass(s, k)}" title="${esc(shortDate(k))}: ${esc(statusText(s))}"></span>`;
+  }
+
+  return `
+  <main class="screen">
+    <header class="head">
+      <div>
+        <div class="kicker">${esc(capitalize(longDate(today)))}</div>
+        <h1>Hoy</h1>
+      </div>
+      <button type="button" class="icon-btn" data-act="settings" aria-label="Ajustes">${icons.gear}</button>
+    </header>
+
+    <div class="seg" role="group" aria-label="Día que marcas">
+      <button type="button" data-act="hoy-day" data-day="${today}" aria-pressed="${isToday}">Hoy</button>
+      <button type="button" data-act="hoy-day" data-day="${yesterday}" aria-pressed="${!isToday}">Ayer</button>
+    </div>
+
+    <section class="card ring-card" aria-live="polite">
+      ${ring(st, celebrate)}
+      <div class="ring-text">
+        <div class="t">${esc(isToday ? sum.title : sum.title.replace('Día de descanso', 'Ayer fue descanso'))}</div>
+        <div class="h">${esc(isToday ? sum.hint : st.kind === 'rest' ? 'Nada que marcar.' : `Puedes corregir ayer hasta esta medianoche.`)}</div>
+      </div>
+    </section>
+
+    <section class="stack" aria-label="Tareas">
+      <h2 class="section-title">${isToday ? 'Tareas de hoy' : `Tareas de ayer, ${esc(shortDate(key))}`}</h2>
+      ${tasks}
+    </section>
+
+    <section class="card stack">
+      <div class="row-between">
+        <div style="font-size:14px;font-weight:600">Últimas 20 semanas</div>
+        <a href="#/mapa" style="font-size:13px;text-decoration:none;padding:6px 0">Ver el año</a>
+      </div>
+      <div class="strip-wrap" aria-hidden="true">
+        <div class="strip-days"><div>L</div><div></div><div>X</div><div></div><div>V</div><div></div><div>D</div></div>
+        <div class="strip">${strip}</div>
+      </div>
+      <div class="small muted">${esc(shortDate(start))} – ${esc(shortDate(addDays(start, 139)))}</div>
+    </section>
+  </main>
+  ${nav('hoy')}`;
+}
+
+// ——— Mapa ———
+function viewMapa() {
+  const year = ui.mapYear;
+  const goal = ui.mapGoal ? goalById(ui.mapGoal) : null;
+  if (ui.mapGoal && !goal) ui.mapGoal = null;
+  const gid = goal ? goal.id : null;
+  const pal = paletteOf(goal);
+  const thisYear = fromKey(today).getFullYear();
+  const ys = yearStats(state, year, today, gid);
+
+  const chips = [{ id: null, name: 'Todo', color: 'ambar' }, ...state.goals].map((g) => `
+    <button type="button" class="chip" data-act="map-goal" data-id="${g.id ?? ''}" aria-pressed="${(g.id ?? null) === gid}">
+      <span class="dot" style="background:${paletteOf(g).steps[4]}" aria-hidden="true"></span>${esc(g.name)}
+    </button>`).join('');
+
+  let months = '';
+  for (let m = 0; m < 12; m++) {
+    const first = `${year}-${String(m + 1).padStart(2, '0')}-01`;
+    let cells = '<span></span>'.repeat(weekday(first));
+    for (let d = 1; d <= daysInMonth(year, m); d++) {
+      const k = `${year}-${String(m + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+      const s = dayStats(state, k, today, gid);
+      cells += `<button type="button" class="${cellClass(s, k, k === ui.mapSel && k !== today ? 'sel' : '')}" data-act="map-sel" data-day="${k}"
+        aria-label="${esc(capitalize(longDate(k)))}: ${esc(statusText(s))}"></button>`;
+    }
+    const current = year === thisYear && m === fromKey(today).getMonth();
+    months += `<div class="month ${current ? 'current' : ''}"><div class="mname">${capitalize(MONTHS[m].slice(0, 3))}</div><div class="mgrid">${cells}</div></div>`;
+  }
+
+  const selYear = fromKey(ui.mapSel).getFullYear();
+  if (selYear !== year) ui.mapSel = year === thisYear ? today : `${year}-01-01`;
+  const sel = dayStats(state, ui.mapSel, today, gid);
+  const editable = canEdit(ui.mapSel, today) && sel.items.length;
+  const selItems = sel.kind === 'done' || sel.kind === 'future'
+    ? sel.items.map((it) => taskRow(it, ui.mapSel, sel.log[it.id], editable && sel.kind === 'done')).join('')
+    : '';
+
+  return `
+  <main class="screen" style="${paletteVars(pal)}">
+    <header class="head">
+      <div>
+        <div class="kicker">Tu año en casillas</div>
+        <h1 class="num">${year}</h1>
+      </div>
+      <div class="head-actions">
+        <button type="button" class="icon-btn" data-act="map-year" data-delta="-1" aria-label="Año anterior">${icons.left}</button>
+        <button type="button" class="icon-btn" data-act="map-year" data-delta="1" aria-label="Año siguiente" ${year >= thisYear ? 'disabled' : ''}>${icons.right}</button>
+      </div>
+    </header>
+
+    ${state.goals.length ? `<div class="chips" role="group" aria-label="Filtrar por objetivo">${chips}</div>` : ''}
+
+    <div class="stats">
+      <div class="stat"><div class="v num" style="color:${pal.steps[4]}">${ys.perfect}</div><div class="k">días al 100 %</div></div>
+      <div class="stat"><div class="v num">${ys.avg === null ? '—' : pctText(ys.avg)}</div><div class="k">media del año</div></div>
+      <div class="stat"><div class="v">${ys.bestMonth === null ? '—' : capitalize(MONTHS[ys.bestMonth].slice(0, 3))}</div><div class="k">mejor mes</div></div>
+    </div>
+    <p class="small muted" style="margin:-8px 0 0">${ys.lit} ${ys.lit === 1 ? 'día encendido' : 'días encendidos'} ${year === thisYear ? 'este año' : `en ${year}`}.</p>
+
+    <div class="months">${months}</div>
+
+    <div class="legend" aria-hidden="true">
+      <span>Menos</span>
+      ${[0, 1, 2, 3, 4].map((l) => `<span class="cell l${l}"></span>`).join('')}
+      <span>Más</span>
+      <span class="cell gap"></span><span>Descanso</span>
+      <span class="cell future gap"></span><span>Por venir</span>
+    </div>
+
+    <section class="card day-card" aria-live="polite">
+      <div class="top">
+        <span class="${cellClass(sel, '')} big" aria-hidden="true"></span>
+        <div>
+          <div class="title">${ui.mapSel === today ? 'Hoy, ' : ''}${esc(longDate(ui.mapSel))}</div>
+          <div class="small muted">${esc(statusText(sel))}</div>
+        </div>
+      </div>
+      ${selItems ? `<div class="stack">${selItems}</div>` : ''}
+      ${sel.items.length && !editable && sel.kind === 'done' ? '<p class="hint">Solo puedes marcar hoy y ayer, para que el mapa sea honesto.</p>' : ''}
+    </section>
+  </main>
+  ${nav('mapa')}`;
+}
+
+// ——— Objetivos ———
+function itemRow(it) {
+  const tags = [];
+  if (it.target) tags.push(`${it.target} ${esc(it.unit)}`);
+  if (isPausedNow(it)) tags.push('En pausa');
+  if (it.kind === 'event' && it.date < today) {
+    tags.push(progress(it, state.logs[it.date]?.[it.id]) >= 1 ? 'Hecho' : 'Pasado');
+  }
+  return `
+    <button type="button" class="item-row" data-act="edit-item" data-id="${it.id}">
+      <div class="body">
+        <div class="name">${esc(it.name)}</div>
+        <div class="meta">${it.kind === 'habit' ? 'Hábito' : 'Evento'} · ${esc(scheduleText(it))}</div>
+      </div>
+      ${tags.map((t) => `<span class="tag">${t}</span>`).join('')}
+      <span class="chev">${icons.chev}</span>
+    </button>`;
+}
+
+function miniStrip(gid) {
+  const start = addDays(today, -weekday(today) - 7 * 11);
+  let cells = '';
+  for (let i = 0; i < 84; i++) {
+    const k = addDays(start, i);
+    cells += `<span class="${cellClass(dayStats(state, k, today, gid), k)}"></span>`;
+  }
+  return `<div class="strip" aria-hidden="true">${cells}</div>`;
+}
+
+function viewObjetivos() {
+  const active = state.items.filter((i) => !i.archived);
+  const sortItems = (list) => [...list].sort((a, b) =>
+    a.kind === b.kind ? (a.kind === 'event' ? a.date.localeCompare(b.date) : 0) : a.kind === 'habit' ? -1 : 1);
+  const year = fromKey(today).getFullYear();
+
+  const goalCards = state.goals.map((g) => {
+    const items = sortItems(active.filter((i) => i.goalId === g.id));
+    const ys = yearStats(state, year, today, g.id);
+    const pal = paletteOf(g);
+    return `
+      <section class="card goal-card" style="${paletteVars(pal)}">
+        <div class="goal-head">
+          <span class="dot" style="background:${pal.steps[4]}" aria-hidden="true"></span>
+          <h2 class="gname" style="margin:0">${esc(g.name)}</h2>
+          <button type="button" class="icon-btn" data-act="edit-goal" data-id="${g.id}" aria-label="Editar objetivo ${esc(g.name)}">${icons.gear}</button>
+        </div>
+        <div class="small muted">${g.deadline ? `Hasta el ${esc(shortDate(g.deadline))} · ` : ''}${ys.perfect} ${ys.perfect === 1 ? 'día' : 'días'} al 100 % · media ${ys.avg === null ? '—' : pctText(ys.avg)}</div>
+        ${miniStrip(g.id)}
+        <div>${items.map(itemRow).join('') || '<p class="hint" style="padding-top:6px">Sin hábitos ni eventos todavía.</p>'}</div>
+        <button type="button" class="link-btn" data-act="new-item" data-goal="${g.id}" style="align-self:flex-start">+ Añadir a este objetivo</button>
+      </section>`;
+  }).join('');
+
+  const loose = sortItems(active.filter((i) => !i.goalId || !goalById(i.goalId)));
+  const looseCard = loose.length ? `
+    <section class="card goal-card">
+      <div class="goal-head"><span class="dot" style="background:var(--dim)" aria-hidden="true"></span><h2 class="gname" style="margin:0">Sin objetivo</h2></div>
+      <div>${loose.map(itemRow).join('')}</div>
+    </section>` : '';
+
+  const archived = state.items.filter((i) => i.archived);
+  return `
+  <main class="screen">
+    <header class="head">
+      <div>
+        <div class="kicker">Lo que estás construyendo</div>
+        <h1>Objetivos</h1>
+      </div>
+      <button type="button" class="icon-btn" data-act="new-goal" aria-label="Nuevo objetivo">${icons.plus}</button>
+    </header>
+    ${goalCards}
+    ${looseCard}
+    ${!state.goals.length ? `<div class="card empty"><p>Un objetivo agrupa hábitos y eventos y tiene su propio mapa.</p>
+      <button type="button" class="btn primary" data-act="new-goal">Crear un objetivo</button></div>` : ''}
+    ${archived.length ? `<p class="hint">${archived.length} ${archived.length === 1 ? 'tarea archivada' : 'tareas archivadas'}: siguen contando en los días pasados del mapa.</p>` : ''}
+  </main>
+  ${nav('objetivos')}`;
+}
+
+// ——— Bienvenida ———
+const TEMPLATES = {
+  leer: { name: 'Leer 20 páginas', days: [0, 1, 2, 3, 4, 5, 6] },
+  ejercicio: { name: 'Hacer ejercicio 30 min', days: [0, 2, 4] },
+  agua: { name: 'Beber agua', days: [0, 1, 2, 3, 4, 5, 6], target: 8, unit: 'vasos' },
+  meditar: { name: 'Meditar 10 min', days: [0, 1, 2, 3, 4, 5, 6] },
+};
+
+function viewOnboarding() {
+  const o = ui.onb;
+  if (o.step === 0) {
+    const year = fromKey(today).getFullYear();
+    let months = '';
+    for (let m = 0; m < 12; m++) {
+      const first = `${year}-${String(m + 1).padStart(2, '0')}-01`;
+      let cells = '<span></span>'.repeat(weekday(first));
+      for (let d = 1; d <= daysInMonth(year, m); d++) {
+        const k = `${year}-${String(m + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+        cells += `<span class="cell ${k === today ? 'today l4' : k > today ? 'future' : ''}"></span>`;
+      }
+      months += `<div class="month"><div class="mname">${capitalize(MONTHS[m].slice(0, 3))}</div><div class="mgrid">${cells}</div></div>`;
+    }
+    return `
+    <main class="onb">
+      <div>
+        <div class="step">Entropía</div>
+        <h1 style="margin-top:14px">El tiempo siempre avanza. Tú decides de qué color.</h1>
+        <p class="lead">Cada casilla es un día que va a pasar igual. Marca tus pequeños logros y mira cómo se enciende tu año.</p>
+      </div>
+      <div class="months" aria-hidden="true">${months}</div>
+      <button type="button" class="btn primary block" data-act="onb-next">Empezar</button>
+    </main>`;
+  }
+  if (o.step === 1) {
+    return `
+    <main class="onb">
+      <form data-form="onb-goal" style="display:flex;flex-direction:column;gap:20px;flex-grow:1;justify-content:space-between">
+        <div style="display:flex;flex-direction:column;gap:20px">
+          <div class="step">Paso 1 de 3</div>
+          <h1>¿Qué quieres conseguir?</h1>
+          <p class="lead" style="margin:0">Un objetivo agrupa los hábitos que te acercan a él. Puedes saltarlo y crearlo luego.</p>
+          <div class="field">
+            <label for="onb-goal">Tu primer objetivo</label>
+            <input id="onb-goal" name="goal" class="input" maxlength="60" placeholder="Correr una media maratón" value="${esc(o.goal)}" autocomplete="off">
+          </div>
+        </div>
+        <div class="actions">
+          <button type="submit" class="btn primary block">Siguiente</button>
+          <button type="button" class="btn ghost block" data-act="onb-skip-goal">Saltar</button>
+        </div>
+      </form>
+    </main>`;
+  }
+  if (o.step === 2) {
+    const items = Object.entries(TEMPLATES).map(([id, t]) => {
+      const on = o.picks.has(id);
+      return `<button type="button" class="task ${on ? 'done' : ''}" data-act="onb-pick" data-id="${id}" aria-pressed="${on}">
+        <div class="check" aria-hidden="true">${on ? icons.check : ''}</div>
+        <div class="body"><div class="name">${t.name}</div><div class="meta">${t.target ? `${t.target} ${t.unit} · ` : ''}${t.days.length === 7 ? 'Todos los días' : 'Lunes, miércoles y viernes'}</div></div>
+      </button>`;
+    }).join('');
+    return `
+    <main class="onb">
+      <form data-form="onb-habits" style="display:flex;flex-direction:column;gap:20px;flex-grow:1;justify-content:space-between">
+        <div style="display:flex;flex-direction:column;gap:20px">
+          <div class="step">Paso 2 de 3</div>
+          <h1>Elige de 1 a 3 hábitos</h1>
+          <p class="lead" style="margin:0">Pequeños y frecuentes. Podrás cambiarlos cuando quieras.</p>
+          <div class="templates">${items}</div>
+          <div class="field">
+            <label for="onb-custom">Otro hábito (opcional)</label>
+            <input id="onb-custom" name="custom" class="input" maxlength="60" placeholder="Escribir el diario" value="${esc(o.custom)}" autocomplete="off">
+          </div>
+        </div>
+        <div class="actions">
+          <button type="submit" class="btn primary block">Siguiente</button>
+          <p class="hint" style="text-align:center">${o.picks.size} de 3 elegidos</p>
+        </div>
+      </form>
+    </main>`;
+  }
+  return `
+  <main class="onb">
+    <form data-form="onb-reminder" style="display:flex;flex-direction:column;gap:20px;flex-grow:1;justify-content:space-between">
+      <div style="display:flex;flex-direction:column;gap:20px">
+        <div class="step">Paso 3 de 3</div>
+        <h1>¿Te recuerdo marcar el día?</h1>
+        <p class="lead" style="margin:0">Un aviso a la hora que elijas, solo si te quedan tareas.</p>
+        <div class="field">
+          <label for="onb-time">Hora del recordatorio</label>
+          <input id="onb-time" name="time" type="time" class="input" value="${esc(o.reminder)}">
+        </div>
+      </div>
+      <div class="actions">
+        <button type="submit" class="btn primary block">Activar recordatorio</button>
+        <button type="button" class="btn ghost block" data-act="onb-finish">Ahora no</button>
+      </div>
+    </form>
+  </main>`;
+}
+
+function finishOnboarding(reminder) {
+  let next = { ...state, settings: { ...state.settings, onboarded: true, reminder } };
+  let goalId = null;
+  if (ui.onb.goal.trim()) {
+    goalId = uid();
+    next = upsertGoal(next, { id: goalId, name: ui.onb.goal.trim(), color: 'azul', deadline: null });
+  }
+  const habits = [...ui.onb.picks].map((id) => TEMPLATES[id]);
+  if (ui.onb.custom.trim()) habits.push({ name: ui.onb.custom.trim(), days: [0, 1, 2, 3, 4, 5, 6] });
+  for (const t of habits) {
+    next = upsertItem(next, {
+      id: uid(), kind: 'habit', name: t.name, goalId, days: t.days, schedule: [{ from: today, days: t.days }],
+      target: t.target || null, unit: t.unit || '', start: today, end: null, pauses: [],
+    });
+  }
+  location.hash = '#/hoy';
+  commit(next);
+}
+
+// ——— Hojas: crear y editar ———
+function sheetItem({ id, goalId }) {
+  const it = id ? state.items.find((i) => i.id === id) : null;
+  const kind = it?.kind || 'habit';
+  const days = it ? daysOn(it, today) : [0, 1, 2, 3, 4, 5, 6];
+  const qty = !!it?.target;
+  const g = it ? it.goalId : goalId || null;
+  const goals = state.goals.map((x) => `<option value="${x.id}" ${x.id === g ? 'selected' : ''}>${esc(x.name)}</option>`).join('');
+  return `
+  <h2 id="sheet-title">${it ? `Editar ${kind === 'habit' ? 'hábito' : 'evento'}` : 'Añadir'}</h2>
+  <form data-form="item" data-id="${it?.id || ''}">
+    ${it ? `<input type="hidden" name="kind" value="${kind}">` : `
+    <div class="seg" role="group" aria-label="Tipo">
+      <button type="button" data-act="kind" data-kind="habit" aria-pressed="${kind === 'habit'}">Hábito</button>
+      <button type="button" data-act="kind" data-kind="event" aria-pressed="${kind === 'event'}">Evento</button>
+    </div>
+    <input type="hidden" name="kind" value="${kind}">`}
+    <div class="field">
+      <label for="f-name">Nombre</label>
+      <input id="f-name" name="name" class="input" required maxlength="60" value="${esc(it?.name || '')}" placeholder="${kind === 'habit' ? 'Leer 20 páginas' : 'Inscribirme en la carrera'}" autocomplete="off">
+    </div>
+    <div class="field" data-only="habit" ${kind === 'habit' ? '' : 'hidden'}>
+      <div class="label" id="days-label">Qué días</div>
+      <div class="daypick" role="group" aria-labelledby="days-label">
+        ${WEEKDAY_INITIALS.map((d, i) => `<button type="button" data-act="day" data-d="${i}" aria-pressed="${days.includes(i)}" aria-label="${['Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado', 'Domingo'][i]}">${d}</button>`).join('')}
+      </div>
+      <p class="hint" data-days-error hidden style="color:#FF8A75">Elige al menos un día.</p>
+    </div>
+    <div class="field" data-only="event" ${kind === 'event' ? '' : 'hidden'}>
+      <label for="f-date">Fecha</label>
+      <input id="f-date" name="date" type="date" class="input" value="${esc(it?.date || today)}">
+    </div>
+    <div class="field">
+      <div class="label">Meta</div>
+      <div class="seg" role="group" aria-label="Meta">
+        <button type="button" data-act="qty-mode" data-q="0" aria-pressed="${!qty}">Sí / no</button>
+        <button type="button" data-act="qty-mode" data-q="1" aria-pressed="${qty}">Cantidad</button>
+      </div>
+      <input type="hidden" name="qty" value="${qty ? 1 : 0}">
+      <div class="row" data-qty-fields ${qty ? '' : 'hidden'}>
+        <div class="field"><label for="f-target">Cantidad</label><input id="f-target" name="target" type="number" inputmode="numeric" min="1" max="9999" class="input" value="${it?.target || 8}"></div>
+        <div class="field"><label for="f-unit">Unidad</label><input id="f-unit" name="unit" class="input" maxlength="20" value="${esc(it?.unit || 'vasos')}"></div>
+      </div>
+    </div>
+    <div class="field">
+      <label for="f-goal">Objetivo</label>
+      <select id="f-goal" name="goal" class="input"><option value="">Sin objetivo</option>${goals}</select>
+    </div>
+    <div class="actions">
+      <button type="submit" class="btn primary block">${it ? 'Guardar' : 'Crear'}</button>
+      ${it && kind === 'habit' ? `<button type="button" class="btn block" data-act="pause" data-id="${it.id}">${isPausedNow(it) ? 'Reanudar hábito' : 'Pausar hábito'}</button>
+        <p class="hint">Pausar lo saca del cálculo (viaje, enfermedad) sin borrar su historial.</p>` : ''}
+      ${it ? `<button type="button" class="btn danger block" data-act="delete-item" data-id="${it.id}">${ui.confirmWipe === it.id ? 'Toca otra vez para eliminar' : 'Eliminar'}</button>` : ''}
+    </div>
+  </form>`;
+}
+
+function sheetGoal({ id }) {
+  const g = id ? goalById(id) : null;
+  const color = g?.color || GOAL_COLORS[state.goals.length % GOAL_COLORS.length];
+  return `
+  <h2 id="sheet-title">${g ? 'Editar objetivo' : 'Nuevo objetivo'}</h2>
+  <form data-form="goal" data-id="${g?.id || ''}">
+    <div class="field">
+      <label for="g-name">Nombre</label>
+      <input id="g-name" name="name" class="input" required maxlength="60" value="${esc(g?.name || '')}" placeholder="Correr una media maratón" autocomplete="off">
+    </div>
+    <div class="field">
+      <div class="label" id="color-label">Color de su mapa</div>
+      <div class="swatches" role="group" aria-labelledby="color-label">
+        ${GOAL_COLORS.map((c) => `<button type="button" class="swatch" data-act="swatch" data-c="${c}" aria-pressed="${c === color}" aria-label="${PALETTES[c].name}"><span style="background:${PALETTES[c].steps[4]}"></span></button>`).join('')}
+      </div>
+      <input type="hidden" name="color" value="${color}">
+      <p class="hint">La vista general del mapa siempre es ámbar; este color se ve al filtrar por el objetivo.</p>
+    </div>
+    <div class="field">
+      <label for="g-deadline">Fecha límite (opcional)</label>
+      <input id="g-deadline" name="deadline" type="date" class="input" value="${esc(g?.deadline || '')}">
+    </div>
+    <div class="actions">
+      <button type="submit" class="btn primary block">${g ? 'Guardar' : 'Crear objetivo'}</button>
+      ${g ? `<button type="button" class="btn danger block" data-act="delete-goal" data-id="${g.id}">${ui.confirmWipe === g.id ? 'Toca otra vez: sus tareas quedan sin objetivo' : 'Eliminar objetivo'}</button>` : ''}
+    </div>
+  </form>`;
+}
+
+function sheetQty({ id, day }) {
+  const it = state.items.find((i) => i.id === id);
+  const v = state.logs[day]?.[id] || 0;
+  return `
+  <h2 id="sheet-title">${esc(it.name)}</h2>
+  <form data-form="qty" data-id="${id}" data-day="${day}">
+    <div class="field">
+      <label for="q-v">Cantidad de ${day === today ? 'hoy' : 'ayer'} (meta: ${it.target} ${esc(it.unit)})</label>
+      <input id="q-v" name="v" type="number" inputmode="numeric" min="0" max="99999" class="input" value="${v}" autofocus>
+    </div>
+    <div class="actions"><button type="submit" class="btn primary block">Guardar</button></div>
+  </form>`;
+}
+
+function sheetSettings() {
+  const s = state.settings;
+  const perm = reminders.permission();
+  const iosHint = /iphone|ipad/i.test(navigator.userAgent) && !matchMedia('(display-mode: standalone)').matches;
+  return `
+  <h2 id="sheet-title">Ajustes</h2>
+  <form data-form="settings">
+    <div>
+      <div class="setting"><label for="s-theme">Tema</label>
+        <select id="s-theme" name="theme" class="input">
+          <option value="dark" ${s.theme !== 'light' ? 'selected' : ''}>Oscuro</option>
+          <option value="light" ${s.theme === 'light' ? 'selected' : ''}>Claro</option>
+        </select></div>
+      <div class="setting"><label for="s-rem">Recordatorio diario</label>
+        <input id="s-rem" name="reminder" type="time" class="input" value="${esc(s.reminder || '')}"></div>
+      <div class="setting"><label for="s-close">Aviso de cierre del día</label>
+        <input id="s-close" name="closeReminder" type="time" class="input" value="${esc(s.closeReminder || '')}"></div>
+    </div>
+    <p class="hint">${perm === 'unsupported' ? 'Este navegador no permite avisos.' : perm === 'denied' ? 'Los avisos están bloqueados en el navegador; actívalos en sus ajustes del sitio.' : 'Deja la hora vacía para desactivarlo. Los avisos llegan mientras la app sigue abierta o en segundo plano.'}</p>
+    <button type="submit" class="btn primary block">Guardar ajustes</button>
+  </form>
+  <div class="stack" style="margin-top:24px">
+    <h3 class="section-title">Tus datos</h3>
+    <p class="hint">Todo se guarda solo en este dispositivo. Exporta una copia de vez en cuando.</p>
+    <div class="row">
+      <button type="button" class="btn" data-act="export-json">Copia JSON</button>
+      <button type="button" class="btn" data-act="export-csv">Exportar CSV</button>
+    </div>
+    <label class="btn block" for="import-file">Importar copia JSON</label>
+    <input id="import-file" type="file" accept="application/json,.json" class="sr-only" data-import>
+    ${ui.installEvent ? '<button type="button" class="btn block" data-act="install">Instalar Entropía</button>' : ''}
+    ${iosHint ? '<p class="hint">Para instalarla en iPhone: botón Compartir y luego «Añadir a pantalla de inicio».</p>' : ''}
+    <button type="button" class="btn danger block" data-act="wipe">${ui.confirmWipe === 'all' ? 'Toca otra vez para borrar todo' : 'Borrar todos los datos'}</button>
+    <p class="hint" style="text-align:center">Entropía 0.1 · datos locales</p>
+  </div>`;
+}
+
+function renderSheet() {
+  const s = ui.sheet;
+  if (!s) { sheetRoot.innerHTML = ''; return; }
+  const body = { item: sheetItem, goal: sheetGoal, qty: sheetQty, settings: sheetSettings }[s.type](s);
+  const wasOpen = !!sheetRoot.firstElementChild;
+  sheetRoot.innerHTML = `
+    <div class="sheet-backdrop" data-act="close-sheet" style="${wasOpen ? 'animation:none' : ''}">
+      <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="sheet-title" style="${wasOpen ? 'animation:none' : ''}">
+        <div class="grab" aria-hidden="true"></div>${body}
+      </div>
+    </div>`;
+  if (!wasOpen) sheetRoot.querySelector('input:not([type=hidden]), select, button:not(.grab)')?.focus({ preventScroll: true });
+}
+
+function openSheet(sheet) {
+  ui.sheet = sheet;
+  ui.confirmWipe = false;
+  sheetRoot.innerHTML = '';
+  renderSheet();
+}
+
+function closeSheet() {
+  ui.sheet = null;
+  ui.confirmWipe = false;
+  renderSheet();
+}
+
+// ——— Render principal ———
+function render() {
+  document.documentElement.dataset.theme = state.settings.theme === 'light' ? 'light' : 'dark';
+  document.querySelector('meta[name=theme-color]')?.setAttribute('content', state.settings.theme === 'light' ? '#F7F4EF' : '#0E0D0C');
+  if (!state.settings.onboarded) {
+    app.innerHTML = viewOnboarding();
+    return;
+  }
+  const r = route();
+  app.innerHTML = r === 'mapa' ? viewMapa() : r === 'objetivos' ? viewObjetivos() : viewHoy();
+  const titles = { hoy: 'Hoy', mapa: 'Mapa', objetivos: 'Objetivos' };
+  document.title = `${titles[r]} · Entropía`;
+  if (ui.sheet) renderSheet();
+}
+
+// ——— Acciones ———
+function markWithCelebration(key, mutate) {
+  const before = dayStats(state, key, today).pct;
+  const next = mutate(state);
+  const after = dayStats(next, key, today);
+  if (before < 1 && after.pct >= 1) {
+    celebrateKey = key;
+    toast(key === today ? 'Día completo. Tu casilla brilla.' : 'Ayer queda completo.');
+  }
+  commit(next);
+}
+
+function download(name, text, type) {
+  const url = URL.createObjectURL(new Blob([text], { type }));
+  const a = Object.assign(document.createElement('a'), { href: url, download: name });
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+const actions = {
+  'hoy-day': (el) => { ui.hoyDay = el.dataset.day; render(); },
+  toggle: (el) => {
+    const { id, day } = el.dataset;
+    const cur = state.logs[day]?.[id];
+    markWithCelebration(day, (s) => setLog(s, day, id, cur ? null : true));
+  },
+  inc: (el) => {
+    const { id, day } = el.dataset;
+    const it = state.items.find((i) => i.id === id);
+    const v = state.logs[day]?.[id] || 0;
+    // Al llegar a la meta, un toque más vuelve a cero para poder corregir rápido.
+    markWithCelebration(day, (s) => setLog(s, day, id, v >= it.target ? null : v + 1));
+  },
+  settings: () => openSheet({ type: 'settings' }),
+  'new-item': (el) => openSheet({ type: 'item', goalId: el.dataset.goal || (route() === 'mapa' ? ui.mapGoal : null) }),
+  'edit-item': (el) => openSheet({ type: 'item', id: el.dataset.id }),
+  'new-goal': () => openSheet({ type: 'goal' }),
+  'edit-goal': (el) => openSheet({ type: 'goal', id: el.dataset.id }),
+  'close-sheet': (el, e) => { if (e.target === el) closeSheet(); },
+  kind: (el) => {
+    const form = el.closest('form');
+    const k = el.dataset.kind;
+    form.elements.kind.value = k;
+    form.querySelectorAll('[data-act=kind]').forEach((b) => b.setAttribute('aria-pressed', b === el));
+    form.querySelectorAll('[data-only]').forEach((f) => { f.hidden = f.dataset.only !== k; });
+    form.elements.name.placeholder = k === 'habit' ? 'Leer 20 páginas' : 'Inscribirme en la carrera';
+  },
+  day: (el) => {
+    el.setAttribute('aria-pressed', el.getAttribute('aria-pressed') !== 'true');
+    el.closest('form').querySelector('[data-days-error]').hidden = true;
+  },
+  'qty-mode': (el) => {
+    const form = el.closest('form');
+    form.elements.qty.value = el.dataset.q;
+    form.querySelectorAll('[data-act=qty-mode]').forEach((b) => b.setAttribute('aria-pressed', b === el));
+    form.querySelector('[data-qty-fields]').hidden = el.dataset.q !== '1';
+  },
+  swatch: (el) => {
+    const form = el.closest('form');
+    form.elements.color.value = el.dataset.c;
+    form.querySelectorAll('.swatch').forEach((b) => b.setAttribute('aria-pressed', b === el));
+  },
+  pause: (el) => {
+    const it = state.items.find((i) => i.id === el.dataset.id);
+    const wasPaused = isPausedNow(it);
+    commit(togglePause(state, it.id, today));
+    toast(wasPaused ? 'Hábito reanudado.' : 'Hábito en pausa. Su historial se queda.');
+    closeSheet();
+  },
+  'delete-item': (el) => {
+    const id = el.dataset.id;
+    if (ui.confirmWipe !== id) { ui.confirmWipe = id; renderSheet(); return; }
+    commit(removeItem(state, id, today));
+    closeSheet();
+    toast('Eliminado. Los días pasados conservan su color.');
+  },
+  'delete-goal': (el) => {
+    const id = el.dataset.id;
+    if (ui.confirmWipe !== id) { ui.confirmWipe = id; renderSheet(); return; }
+    if (ui.mapGoal === id) ui.mapGoal = null;
+    commit(deleteGoal(state, id));
+    closeSheet();
+  },
+  'map-goal': (el) => { ui.mapGoal = el.dataset.id || null; render(); },
+  'map-sel': (el) => { ui.mapSel = el.dataset.day; render(); },
+  'map-year': (el) => { ui.mapYear += Number(el.dataset.delta); render(); },
+  'export-json': () => download(`entropia-${today}.json`, JSON.stringify(state, null, 2), 'application/json'),
+  'export-csv': () => download(`entropia-${today}.csv`, toCSV(state), 'text/csv'),
+  install: async () => { await ui.installEvent?.prompt(); ui.installEvent = null; renderSheet(); },
+  wipe: () => {
+    if (ui.confirmWipe !== 'all') { ui.confirmWipe = 'all'; renderSheet(); return; }
+    clear();
+    state = emptyState();
+    ui.onb.step = 0;
+    closeSheet();
+    render();
+  },
+  'onb-next': () => { ui.onb.step++; render(); },
+  'onb-skip-goal': () => { ui.onb.goal = ''; ui.onb.step = 2; render(); },
+  'onb-pick': (el) => {
+    const id = el.dataset.id;
+    const picks = ui.onb.picks;
+    ui.onb.custom = document.getElementById('onb-custom')?.value || ui.onb.custom;
+    if (picks.has(id)) picks.delete(id);
+    else if (picks.size < 3) picks.add(id);
+    else toast('Mejor empezar con 3 como mucho.');
+    render();
+  },
+  'onb-finish': () => finishOnboarding(null),
+};
+
+const forms = {
+  'onb-goal': (f) => { ui.onb.goal = f.elements.goal.value; ui.onb.step = 2; render(); },
+  'onb-habits': (f) => {
+    ui.onb.custom = f.elements.custom.value;
+    if (!ui.onb.picks.size && !ui.onb.custom.trim()) { toast('Elige al menos un hábito.'); return; }
+    ui.onb.step = 3;
+    render();
+  },
+  'onb-reminder': async (f) => {
+    const time = f.elements.time.value || null;
+    if (time) await reminders.askPermission();
+    finishOnboarding(time);
+  },
+  item: (f) => {
+    const id = f.dataset.id;
+    const old = id ? state.items.find((i) => i.id === id) : null;
+    const kind = f.elements.kind.value;
+    const days = [...f.querySelectorAll('[data-act=day][aria-pressed=true]')].map((b) => Number(b.dataset.d));
+    if (kind === 'habit' && !days.length) { f.querySelector('[data-days-error]').hidden = false; return; }
+    if (kind === 'event' && !f.elements.date.value) { f.elements.date.focus(); return; }
+    const qty = f.elements.qty.value === '1';
+    const target = qty ? Math.max(1, Math.round(Number(f.elements.target.value) || 1)) : null;
+    let schedule = old?.schedule || (kind === 'habit' ? [{ from: today, days }] : undefined);
+    if (old && kind === 'habit' && days.join() !== daysOn(old, today).join()) {
+      // Los días nuevos cuentan desde hoy; el pasado queda como estaba.
+      schedule = [...(old.schedule || [{ from: old.start, days: old.days }]).filter((s) => s.from < today), { from: today, days }];
+    }
+    const item = {
+      ...(old || { id: uid(), start: today, end: null, pauses: [] }),
+      kind,
+      name: f.elements.name.value.trim(),
+      goalId: f.elements.goal.value || null,
+      days: kind === 'habit' ? days : [],
+      schedule,
+      date: kind === 'event' ? f.elements.date.value : undefined,
+      target,
+      unit: qty ? f.elements.unit.value.trim() : '',
+    };
+    if (!item.name) { f.elements.name.focus(); return; }
+    commit(upsertItem(state, item));
+    closeSheet();
+    toast(old ? 'Guardado.' : kind === 'habit' ? 'Hábito creado. Empieza a contar hoy.' : 'Evento creado.');
+  },
+  goal: (f) => {
+    const id = f.dataset.id;
+    const name = f.elements.name.value.trim();
+    if (!name) { f.elements.name.focus(); return; }
+    commit(upsertGoal(state, { id: id || uid(), name, color: f.elements.color.value, deadline: f.elements.deadline.value || null }));
+    closeSheet();
+  },
+  qty: (f) => {
+    const { id, day } = f.dataset;
+    const v = Math.max(0, Math.round(Number(f.elements.v.value) || 0));
+    closeSheet();
+    markWithCelebration(day, (s) => setLog(s, day, id, v || null));
+  },
+  settings: async (f) => {
+    const reminder = f.elements.reminder.value || null;
+    const closeReminder = f.elements.closeReminder.value || null;
+    if (reminder || closeReminder) await reminders.askPermission();
+    commit({ ...state, settings: { ...state.settings, theme: f.elements.theme.value, reminder, closeReminder } });
+    closeSheet();
+    toast('Ajustes guardados.');
+  },
+};
+
+document.addEventListener('click', (e) => {
+  if (suppressClick) { suppressClick = false; e.preventDefault(); return; }
+  const el = e.target.closest('[data-act]');
+  if (!el) return;
+  const fn = actions[el.dataset.act];
+  if (fn) fn(el, e);
+});
+
+document.addEventListener('submit', (e) => {
+  const f = e.target.closest('form[data-form]');
+  if (!f) return;
+  e.preventDefault();
+  forms[f.dataset.form]?.(f);
+});
+
+document.addEventListener('change', async (e) => {
+  if (!e.target.matches('[data-import]')) return;
+  const file = e.target.files[0];
+  if (!file) return;
+  try {
+    const data = normalize(JSON.parse(await file.text()));
+    if (!data.items.length && !data.goals.length) throw new Error('vacío');
+    data.settings.onboarded = true;
+    commit(data);
+    closeSheet();
+    toast('Copia importada.');
+  } catch {
+    toast('Ese archivo no parece una copia de Entropía.');
+  }
+});
+
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && ui.sheet) closeSheet();
+});
+
+// Mantener pulsada una tarea de cantidad abre el campo para escribir el número.
+let pressTimer = null;
+let suppressClick = false;
+document.addEventListener('pointerdown', (e) => {
+  const row = e.target.closest('[data-press]');
+  if (!row) return;
+  pressTimer = setTimeout(() => {
+    pressTimer = null;
+    suppressClick = true;
+    navigator.vibrate?.(10);
+    openSheet({ type: 'qty', id: row.dataset.press, day: row.dataset.day });
+  }, 450);
+});
+['pointerup', 'pointercancel', 'pointerleave', 'pointermove'].forEach((t) =>
+  document.addEventListener(t, (e) => {
+    if (t === 'pointermove' && Math.abs(e.movementX) + Math.abs(e.movementY) < 4) return;
+    clearTimeout(pressTimer);
+    pressTimer = null;
+  }, true));
+document.addEventListener('contextmenu', (e) => { if (e.target.closest('[data-press]')) e.preventDefault(); });
+
+window.addEventListener('hashchange', () => { closeSheet(); render(); window.scrollTo(0, 0); });
+window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); ui.installEvent = e; });
+window.addEventListener('storage', (e) => { if (e.key === 'entropia:v1') { state = load(); render(); } });
+
+// A medianoche el día se cierra y la app pasa al siguiente.
+function tick() {
+  const now = todayKey();
+  if (now !== today) {
+    today = now;
+    ui.hoyDay = today;
+    ui.mapSel = today;
+    ui.mapYear = fromKey(today).getFullYear();
+    render();
+    reminders.schedule(state.settings, () => dayStats(state, today, today));
+  }
+}
+setInterval(tick, 30e3);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) tick(); });
+
+if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
+  navigator.serviceWorker.register('sw.js').catch(() => { /* sin modo offline */ });
+}
+
+render();
+reminders.schedule(state.settings, () => dayStats(state, today, today));

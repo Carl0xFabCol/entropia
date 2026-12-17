@@ -1,0 +1,24 @@
+{
+  "name": "Entropía",
+  "short_name": "Entropía",
+  "description": "Tus días como casillas de color: progreso hacia tus objetivos como suma de pequeños logros.",
+  "lang": "es",
+  "id": "./",
+  "start_url": "./#/hoy",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#0E0D0C",
+  "theme_color": "#0E0D0C",
+  "categories": ["productivity", "lifestyle"],
+  "icons": [
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" },
+    { "src": "icons/icon.svg", "sizes": "any", "type": "image/svg+xml" }
+  ],
+  "shortcuts": [
+    { "name": "Mapa del año", "url": "./#/mapa" },
+    { "name": "Objetivos", "url": "./#/objetivos" }
+  ]
+}
