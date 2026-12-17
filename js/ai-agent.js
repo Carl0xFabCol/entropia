@@ -1,0 +1,467 @@
+// El agente de Entropía: qué sabe de tus datos, qué herramientas tiene y cómo se aplican
+// sus propuestas. Nada cambia sin que lo confirmes: las herramientas que modifican algo
+// solo crean una propuesta que aparece en el chat con «Aplicar» y «Descartar».
+import { addDays, longDate, range, weekday, WEEKDAYS } from './dates.js';
+import { dayStats, daysOn, progress, itemsForDay, canEdit, GOAL_COLORS, yearStats } from './logic.js';
+import {
+  uid, upsertGoal, upsertItem, removeItem, togglePause, isPausedNow, pauseEnd, startBreak, endBreak,
+  currentBreak, setLog, setNote, NOTE_MAX,
+} from './store.js';
+import { adapters } from './ai-providers.js';
+
+const DATE = /^\d{4}-\d{2}-\d{2}$/;
+const TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
+const pct = (p) => `${Math.round(p * 100)} %`;
+const dayNames = (days) => {
+  if (days.length === 7) return 'todos los días';
+  if (days.join() === '0,1,2,3,4') return 'de lunes a viernes';
+  if (days.join() === '5,6') return 'fines de semana';
+  return days.map((d) => WEEKDAYS[d]).join(', ');
+};
+
+// ——— Herramientas ———
+const str = (description) => ({ type: 'string', description });
+const int = (description) => ({ type: 'integer', description });
+const daysParam = { type: 'array', items: { type: 'integer' }, description: 'Días de la semana: 0 lunes, 1 martes, 2 miércoles, 3 jueves, 4 viernes, 5 sábado, 6 domingo.' };
+const obj = (properties, required = []) => ({ type: 'object', properties, required });
+
+export const TOOLS = [
+  {
+    name: 'leer_dias',
+    description: 'Lee el detalle de un tramo de días (qué tocaba, qué se marcó, porcentaje y nota). Úsala para preguntas sobre fechas que no estén en el contexto. Solo lectura.',
+    parameters: obj({ desde: str('Fecha inicial YYYY-MM-DD'), hasta: str('Fecha final YYYY-MM-DD, incluida') }, ['desde', 'hasta']),
+  },
+  {
+    name: 'crear_objetivo',
+    description: 'Propone crear un objetivo (agrupa hábitos y eventos).',
+    parameters: obj({ nombre: str('Nombre corto'), color: { type: 'string', enum: GOAL_COLORS, description: 'Color de su mapa' }, fecha_limite: str('Opcional, YYYY-MM-DD') }, ['nombre']),
+  },
+  {
+    name: 'crear_habito',
+    description: 'Propone crear un hábito que se repite ciertos días de la semana, desde hoy.',
+    parameters: obj({
+      nombre: str('Nombre corto y concreto, p. ej. «Leer 20 minutos»'),
+      dias: daysParam,
+      cantidad: int('Opcional: meta numérica diaria (p. ej. 8 vasos). Sin ella es de sí/no.'),
+      unidad: str('Unidad de la cantidad, p. ej. «vasos»'),
+      objetivo: str('Opcional: id o nombre del objetivo. Si no existe se creará con ese nombre.'),
+    }, ['nombre', 'dias']),
+  },
+  {
+    name: 'crear_evento',
+    description: 'Propone crear un evento: una tarea de un solo día.',
+    parameters: obj({
+      nombre: str('Nombre corto'), fecha: str('YYYY-MM-DD'),
+      cantidad: int('Opcional: meta numérica'), unidad: str('Unidad de la cantidad'),
+      objetivo: str('Opcional: id o nombre del objetivo'),
+    }, ['nombre', 'fecha']),
+  },
+  {
+    name: 'editar_tarea',
+    description: 'Propone cambiar un hábito o evento existente. Solo envía los campos que cambian. Cambiar los días cuenta desde hoy; el pasado no se repinta.',
+    parameters: obj({
+      id: str('id de la tarea'), nombre: str('Nuevo nombre'), dias: daysParam, fecha: str('Nueva fecha (eventos)'),
+      cantidad: int('Nueva meta numérica; 0 para que sea de sí/no'), unidad: str('Unidad'),
+      objetivo: str('id o nombre del objetivo; cadena vacía para quitarlo'),
+    }, ['id']),
+  },
+  {
+    name: 'pausar_habito',
+    description: 'Propone pausar un hábito desde hoy (no cuenta como fallo). Con «hasta» vuelve solo después de esa fecha.',
+    parameters: obj({ id: str('id del hábito'), hasta: str('Opcional, último día de pausa YYYY-MM-DD') }, ['id']),
+  },
+  { name: 'reanudar_habito', description: 'Propone reanudar un hábito en pausa.', parameters: obj({ id: str('id del hábito') }, ['id']) },
+  {
+    name: 'eliminar_tarea',
+    description: 'Propone eliminar un hábito o evento. Si tiene historial se archiva y los días pasados conservan su color.',
+    parameters: obj({ id: str('id de la tarea') }, ['id']),
+  },
+  {
+    name: 'programar_vacaciones',
+    description: 'Propone vacaciones: pausan todos los hábitos (no los eventos) en esas fechas. Pueden empezar ayer como pronto.',
+    parameters: obj({ desde: str('YYYY-MM-DD'), hasta: str('Opcional, último día YYYY-MM-DD') }, ['desde']),
+  },
+  { name: 'terminar_vacaciones', description: 'Propone terminar hoy las vacaciones en curso o cancelar las programadas.', parameters: obj({}) },
+  {
+    name: 'marcar_tarea',
+    description: 'Propone registrar el progreso de una tarea hoy o ayer (solo se pueden marcar esos dos días).',
+    parameters: obj({
+      id: str('id de la tarea'), dia: { type: 'string', enum: ['hoy', 'ayer'] },
+      valor: int('Tareas de sí/no: 1 hecho, 0 sin hacer. Tareas con cantidad: la cantidad total del día.'),
+    }, ['id', 'dia', 'valor']),
+  },
+  {
+    name: 'escribir_nota',
+    description: `Propone escribir la nota del día de hoy o de ayer (máx. ${NOTE_MAX} caracteres). Sustituye la que hubiera.`,
+    parameters: obj({ dia: { type: 'string', enum: ['hoy', 'ayer'] }, texto: str('Texto de la nota') }, ['dia', 'texto']),
+  },
+  {
+    name: 'cambiar_ajustes',
+    description: 'Propone cambiar ajustes: tema, recordatorio diario o aviso de cierre del día.',
+    parameters: obj({
+      tema: { type: 'string', enum: ['oscuro', 'claro'] },
+      recordatorio: str('Hora HH:MM del recordatorio diario; cadena vacía para quitarlo'),
+      aviso_cierre: str('Hora HH:MM del aviso de cierre del día; cadena vacía para quitarlo'),
+    }),
+  },
+];
+
+export const READ_ONLY = new Set(['leer_dias']);
+
+// ——— Contexto ———
+function itemLine(state, it, today) {
+  const goal = state.goals.find((g) => g.id === it.goalId);
+  const bits = [`id=${it.id}`, it.kind === 'habit' ? 'hábito' : 'evento', `«${it.name}»`];
+  if (it.kind === 'habit') bits.push(dayNames(daysOn(it, today)), `desde ${it.start}`);
+  else bits.push(`fecha ${it.date}`);
+  if (it.target) bits.push(`meta ${it.target} ${it.unit || ''}`.trim());
+  bits.push(goal ? `objetivo «${goal.name}»` : 'sin objetivo');
+  if (it.kind === 'habit' && isPausedNow(it, today)) bits.push(pauseEnd(it, today) ? `en pausa hasta ${pauseEnd(it, today)}` : 'en pausa');
+  if (it.archived) bits.push('archivado');
+  return `- ${bits.join(' · ')}`;
+}
+
+function dayLine(state, key, today) {
+  const st = dayStats(state, key, today);
+  const name = `${key} (${WEEKDAYS[weekday(key)]})`;
+  const note = state.notes?.[key] ? ` · nota: «${state.notes[key]}»` : '';
+  if (st.kind === 'rest' || st.kind === 'none') return `${name}: ${st.brk ? 'vacaciones' : 'nada programado'}${note}`;
+  const parts = st.items.map((it) => {
+    const v = st.log[it.id];
+    if (it.target) return `${it.name} ${v || 0}/${it.target}`;
+    return `${it.name} ${progress(it, v) >= 1 ? '✓' : '✗'}`;
+  });
+  if (st.kind === 'future') return `${name}: por venir · ${st.items.map((i) => i.name).join(', ')}${note}`;
+  return `${name}: ${pct(st.pct)} · ${parts.join(', ')}${note}`;
+}
+
+/** Lo que el modelo sabe de tus datos en cada mensaje. */
+export function buildContext(state, today, days = 30) {
+  const active = state.items.filter((i) => !i.archived);
+  const archived = state.items.filter((i) => i.archived);
+  const brk = currentBreak(state, today);
+  const ys = yearStats(state, Number(today.slice(0, 4)), today);
+  const s = state.settings;
+  const lines = [
+    `Hoy es ${longDate(today)} de ${today.slice(0, 4)} (${today}). La semana empieza en lunes.`,
+    '',
+    '## Objetivos',
+    ...(state.goals.length ? state.goals.map((g) => `- id=${g.id} · «${g.name}» · color ${g.color}${g.deadline ? ` · fecha límite ${g.deadline}` : ''}`) : ['(ninguno)']),
+    '',
+    '## Hábitos y eventos activos',
+    ...(active.length ? active.map((it) => itemLine(state, it, today)) : ['(ninguno)']),
+  ];
+  if (archived.length) lines.push('', '## Archivados (siguen contando en el pasado)', ...archived.map((it) => itemLine(state, it, today)));
+  lines.push('', '## Vacaciones', brk ? `Del ${brk.from} ${brk.to ? `al ${brk.to}` : 'sin fecha de vuelta'}.` : 'Ninguna en curso ni programada.');
+  lines.push('', '## Ajustes', `Tema ${s.theme === 'light' ? 'claro' : 'oscuro'} · recordatorio ${s.reminder || 'desactivado'} · aviso de cierre ${s.closeReminder || 'desactivado'}`);
+  lines.push('', `## Este año: ${ys.perfect} días al 100 %, media ${ys.avg === null ? '—' : pct(ys.avg)}, ${ys.lit} días con algo hecho.`);
+  const from = addDays(today, -(days - 1));
+  lines.push('', `## Últimos ${days} días (✓ hecho, ✗ sin hacer)`, ...range(from, today).reverse().map((k) => dayLine(state, k, today)));
+  const upcoming = range(addDays(today, 1), addDays(today, 7)).map((k) => dayLine(state, k, today));
+  lines.push('', '## Próximos 7 días', ...upcoming);
+  return lines.join('\n');
+}
+
+export function systemPrompt(state, today) {
+  return `Eres el asistente de Entropía, una app de hábitos que pinta cada día como una casilla según cuánto se cumplió de lo programado (estilo calendario de contribuciones). Ayudas a la persona a crear y ajustar hábitos y eventos, a entender su progreso y a mantener la constancia sin culpa: un día sin nada programado es descanso, no fallo.
+
+Reglas:
+- Responde en español, breve, cálido y concreto. Sin sermones.
+- Para cambiar cualquier cosa usa las herramientas: cada una crea una propuesta que la persona confirma con un botón. No digas que ya está hecho; di que lo has propuesto.
+- Usa los id del contexto para referirte a tareas existentes. Si algo es ambiguo, pregunta antes de proponer.
+- Prefiere hábitos pequeños y concretos. No propongas más de 3 hábitos nuevos de golpe salvo que te lo pidan.
+- Solo se pueden marcar hoy y ayer; el pasado no se reescribe.
+- Para fechas fuera del contexto usa leer_dias.
+
+Datos actuales de la persona:
+
+${buildContext(state, today)}`;
+}
+
+/** Detalle de un tramo de días para la herramienta leer_dias. */
+export function readDays(state, from, to, today) {
+  if (!DATE.test(from || '') || !DATE.test(to || '')) return { error: 'Fechas con formato YYYY-MM-DD.' };
+  if (to < from) [from, to] = [to, from];
+  const keys = range(from, to);
+  if (keys.length > 400) return { error: 'Como mucho 400 días por consulta.' };
+  return { dias: keys.map((k) => dayLine(state, k, today)) };
+}
+
+// ——— Propuestas ———
+const findItem = (state, id) => state.items.find((i) => i.id === id);
+
+function resolveGoal(state, ref) {
+  if (ref === undefined || ref === null) return { goalId: undefined };
+  const r = String(ref).trim();
+  if (!r) return { goalId: null };
+  const g = state.goals.find((x) => x.id === r) || state.goals.find((x) => x.name.toLowerCase() === r.toLowerCase());
+  return g ? { goalId: g.id, goal: g } : { newGoal: r.slice(0, 60) };
+}
+
+function cleanDays(days) {
+  if (!Array.isArray(days)) return null;
+  const out = [...new Set(days.map(Number).filter((d) => Number.isInteger(d) && d >= 0 && d <= 6))].sort();
+  return out.length ? out : null;
+}
+
+const cleanTarget = (v) => {
+  const n = Math.round(Number(v));
+  return Number.isFinite(n) && n > 0 ? Math.min(n, 9999) : null;
+};
+
+const dayKey = (dia, today) => (dia === 'ayer' ? addDays(today, -1) : today);
+const goalText = (r) => (r.newGoal ? `objetivo nuevo «${r.newGoal}»` : r.goal ? `objetivo «${r.goal.name}»` : null);
+const cap = (t) => (t ? t[0].toUpperCase() + t.slice(1) : t);
+
+/**
+ * Comprueba una propuesta contra los datos de ahora y la describe para la tarjeta.
+ * Devuelve { title, lines } o { error } (el error vuelve al modelo para que corrija).
+ */
+export function describe(state, name, a = {}, today) {
+  switch (name) {
+    case 'crear_objetivo': {
+      if (!String(a.nombre || '').trim()) return { error: 'Falta el nombre.' };
+      if (a.fecha_limite && !DATE.test(a.fecha_limite)) return { error: 'fecha_limite debe ser YYYY-MM-DD.' };
+      return { title: `Crear objetivo «${String(a.nombre).trim().slice(0, 60)}»`, lines: [a.fecha_limite ? `Hasta el ${longDate(a.fecha_limite)}` : null].filter(Boolean) };
+    }
+    case 'crear_habito': {
+      const days = cleanDays(a.dias);
+      if (!String(a.nombre || '').trim()) return { error: 'Falta el nombre.' };
+      if (!days) return { error: 'dias debe tener al menos un número de 0 (lunes) a 6 (domingo).' };
+      const t = cleanTarget(a.cantidad);
+      return {
+        title: `Nuevo hábito «${String(a.nombre).trim().slice(0, 60)}»`,
+        lines: [`${dayNames(days)[0].toUpperCase()}${dayNames(days).slice(1)}, desde hoy`, t ? `Meta: ${t} ${a.unidad || ''}`.trim() : null, cap(goalText(resolveGoal(state, a.objetivo)))].filter(Boolean),
+      };
+    }
+    case 'crear_evento': {
+      if (!String(a.nombre || '').trim()) return { error: 'Falta el nombre.' };
+      if (!DATE.test(a.fecha || '')) return { error: 'fecha debe ser YYYY-MM-DD.' };
+      const t = cleanTarget(a.cantidad);
+      return {
+        title: `Nuevo evento «${String(a.nombre).trim().slice(0, 60)}»`,
+        lines: [longDate(a.fecha), t ? `Meta: ${t} ${a.unidad || ''}`.trim() : null, cap(goalText(resolveGoal(state, a.objetivo)))].filter(Boolean),
+      };
+    }
+    case 'editar_tarea': {
+      const it = findItem(state, a.id);
+      if (!it) return { error: `No existe una tarea con id ${a.id}.` };
+      const lines = [];
+      if (a.nombre && a.nombre.trim() !== it.name) lines.push(`Nombre: «${a.nombre.trim().slice(0, 60)}»`);
+      if (a.dias !== undefined) {
+        if (it.kind !== 'habit') return { error: 'Solo los hábitos tienen días.' };
+        const d = cleanDays(a.dias);
+        if (!d) return { error: 'dias debe tener al menos un número de 0 a 6.' };
+        lines.push(`Días: ${dayNames(d)} (desde hoy)`);
+      }
+      if (a.fecha !== undefined) {
+        if (it.kind !== 'event') return { error: 'Solo los eventos tienen fecha.' };
+        if (!DATE.test(a.fecha)) return { error: 'fecha debe ser YYYY-MM-DD.' };
+        lines.push(`Fecha: ${longDate(a.fecha)}`);
+      }
+      if (a.cantidad !== undefined) lines.push(cleanTarget(a.cantidad) ? `Meta: ${cleanTarget(a.cantidad)} ${a.unidad ?? it.unit ?? ''}`.trim() : 'Meta: sí / no');
+      else if (a.unidad !== undefined && it.target) lines.push(`Unidad: ${a.unidad}`);
+      if (a.objetivo !== undefined) {
+        const r = resolveGoal(state, a.objetivo);
+        lines.push(r.goalId === null ? 'Sin objetivo' : `Pasa al ${goalText(r)}`);
+      }
+      if (!lines.length) return { error: 'No hay ningún cambio.' };
+      return { title: `Cambiar «${it.name}»`, lines };
+    }
+    case 'pausar_habito': {
+      const it = findItem(state, a.id);
+      if (!it || it.kind !== 'habit') return { error: `No existe un hábito con id ${a.id}.` };
+      if (isPausedNow(it, today)) return { error: 'Ese hábito ya está en pausa.' };
+      if (a.hasta && (!DATE.test(a.hasta) || a.hasta < today)) return { error: 'hasta debe ser hoy o una fecha futura YYYY-MM-DD.' };
+      return { title: `Pausar «${it.name}»`, lines: [a.hasta ? `Hasta el ${longDate(a.hasta)}; después vuelve solo` : 'Sin fecha de vuelta', 'Su historial se queda'] };
+    }
+    case 'reanudar_habito': {
+      const it = findItem(state, a.id);
+      if (!it || it.kind !== 'habit') return { error: `No existe un hábito con id ${a.id}.` };
+      if (!isPausedNow(it, today)) return { error: 'Ese hábito no está en pausa.' };
+      return { title: `Reanudar «${it.name}»`, lines: ['Vuelve a contar desde hoy'] };
+    }
+    case 'eliminar_tarea': {
+      const it = findItem(state, a.id);
+      if (!it) return { error: `No existe una tarea con id ${a.id}.` };
+      return { title: `Eliminar «${it.name}»`, lines: ['Los días pasados conservan su color'] };
+    }
+    case 'programar_vacaciones': {
+      const test = startBreak(state, a.desde, a.hasta || null, today);
+      if (test.error) return { error: test.error };
+      return { title: 'Vacaciones', lines: [`Del ${longDate(a.desde)} ${a.hasta ? `al ${longDate(a.hasta)}` : 'sin fecha de vuelta'}`, 'Tus hábitos no cuentan esos días'] };
+    }
+    case 'terminar_vacaciones': {
+      const b = currentBreak(state, today);
+      if (!b) return { error: 'No hay vacaciones en curso ni programadas.' };
+      return { title: b.from > today ? 'Cancelar vacaciones' : 'Terminar vacaciones hoy', lines: [] };
+    }
+    case 'marcar_tarea': {
+      const it = findItem(state, a.id);
+      if (!it) return { error: `No existe una tarea con id ${a.id}.` };
+      const key = dayKey(a.dia, today);
+      if (!itemsForDay(state, key).some((i) => i.id === it.id)) return { error: `«${it.name}» no estaba programada ${a.dia === 'ayer' ? 'ayer' : 'hoy'}.` };
+      const v = Math.max(0, Math.round(Number(a.valor) || 0));
+      const what = it.target ? `${v} de ${it.target} ${it.unit || ''}`.trim() : v ? 'Hecha' : 'Sin hacer';
+      return { title: `Marcar «${it.name}» ${a.dia === 'ayer' ? 'ayer' : 'hoy'}`, lines: [what] };
+    }
+    case 'escribir_nota': {
+      const t = String(a.texto || '').trim();
+      if (!t) return { error: 'La nota está vacía.' };
+      return { title: `Nota de ${a.dia === 'ayer' ? 'ayer' : 'hoy'}`, lines: [`«${t.slice(0, NOTE_MAX)}»`] };
+    }
+    case 'cambiar_ajustes': {
+      const lines = [];
+      if (a.tema) lines.push(`Tema ${a.tema === 'claro' ? 'claro' : 'oscuro'}`);
+      for (const [k, label] of [['recordatorio', 'Recordatorio diario'], ['aviso_cierre', 'Aviso de cierre del día']]) {
+        if (a[k] === undefined) continue;
+        if (a[k] && !TIME.test(a[k])) return { error: `${k} debe ser HH:MM o cadena vacía.` };
+        lines.push(a[k] ? `${label} a las ${a[k]}` : `${label}: desactivado`);
+      }
+      if (!lines.length) return { error: 'No hay ningún cambio.' };
+      return { title: 'Cambiar ajustes', lines };
+    }
+    default:
+      return { error: `Herramienta desconocida: ${name}.` };
+  }
+}
+
+function withGoal(state, ref) {
+  const r = resolveGoal(state, ref);
+  if (r.newGoal) {
+    const id = uid();
+    const color = GOAL_COLORS[state.goals.length % GOAL_COLORS.length];
+    return { state: upsertGoal(state, { id, name: r.newGoal, color, deadline: null }), goalId: id };
+  }
+  return { state, goalId: r.goalId };
+}
+
+/** Aplica una propuesta confirmada. Devuelve { state, msg } o { error }. */
+export function apply(state, name, a = {}, today) {
+  const check = describe(state, name, a, today);
+  if (check.error) return { error: check.error };
+  switch (name) {
+    case 'crear_objetivo': {
+      const nombre = String(a.nombre).trim().slice(0, 60);
+      const existing = state.goals.find((g) => g.name.toLowerCase() === nombre.toLowerCase());
+      const color = GOAL_COLORS.includes(a.color) ? a.color : existing?.color || GOAL_COLORS[state.goals.length % GOAL_COLORS.length];
+      const goal = { ...(existing || { id: uid() }), name: nombre, color, deadline: a.fecha_limite || existing?.deadline || null };
+      return { state: upsertGoal(state, goal), msg: existing ? 'Objetivo actualizado.' : 'Objetivo creado.' };
+    }
+    case 'crear_habito':
+    case 'crear_evento': {
+      const g = withGoal(state, a.objetivo);
+      const target = cleanTarget(a.cantidad);
+      const habit = name === 'crear_habito';
+      const days = habit ? cleanDays(a.dias) : [];
+      const item = {
+        id: uid(), kind: habit ? 'habit' : 'event', name: String(a.nombre).trim().slice(0, 60), goalId: g.goalId ?? null,
+        days, schedule: habit ? [{ from: today, days }] : undefined, date: habit ? undefined : a.fecha,
+        target, unit: target ? String(a.unidad || '').trim().slice(0, 20) : '', start: today, end: null, pauses: [],
+      };
+      return { state: upsertItem(g.state, item), msg: habit ? 'Hábito creado. Empieza a contar hoy.' : 'Evento creado.' };
+    }
+    case 'editar_tarea': {
+      const old = findItem(state, a.id);
+      let next = state;
+      const it = { ...old };
+      if (a.nombre && a.nombre.trim()) it.name = a.nombre.trim().slice(0, 60);
+      if (a.dias !== undefined && old.kind === 'habit') {
+        const days = cleanDays(a.dias);
+        if (days.join() !== daysOn(old, today).join()) {
+          it.schedule = [...(old.schedule || [{ from: old.start, days: old.days }]).filter((s) => s.from < today), { from: today, days }];
+          it.days = days;
+        }
+      }
+      if (a.fecha !== undefined && old.kind === 'event') it.date = a.fecha;
+      if (a.cantidad !== undefined) {
+        it.target = cleanTarget(a.cantidad);
+        it.unit = it.target ? String(a.unidad ?? old.unit ?? '').trim().slice(0, 20) : '';
+      } else if (a.unidad !== undefined && old.target) it.unit = String(a.unidad).trim().slice(0, 20);
+      if (a.objetivo !== undefined) {
+        const g = withGoal(next, a.objetivo);
+        next = g.state;
+        it.goalId = g.goalId ?? null;
+      }
+      return { state: upsertItem(next, it), msg: 'Guardado.' };
+    }
+    case 'pausar_habito':
+      return { state: togglePause(state, a.id, today, a.hasta || null), msg: 'Hábito en pausa. Su historial se queda.' };
+    case 'reanudar_habito':
+      return { state: togglePause(state, a.id, today), msg: 'Hábito reanudado.' };
+    case 'eliminar_tarea':
+      return { state: removeItem(state, a.id, today), msg: 'Eliminado. Los días pasados conservan su color.' };
+    case 'programar_vacaciones':
+      return { state: startBreak(state, a.desde, a.hasta || null, today).state, msg: 'Vacaciones programadas.' };
+    case 'terminar_vacaciones':
+      return { state: endBreak(state, currentBreak(state, today).id, today), msg: 'Vacaciones terminadas.' };
+    case 'marcar_tarea': {
+      const it = findItem(state, a.id);
+      const key = dayKey(a.dia, today);
+      if (!canEdit(key, today)) return { error: 'Solo se pueden marcar hoy y ayer.' };
+      const v = Math.max(0, Math.round(Number(a.valor) || 0));
+      return { state: setLog(state, key, it.id, v ? (it.target ? v : true) : null), msg: 'Marcado.', day: key };
+    }
+    case 'escribir_nota':
+      return { state: setNote(state, dayKey(a.dia, today), a.texto), msg: 'Nota guardada.' };
+    case 'cambiar_ajustes': {
+      const s = { ...state.settings };
+      if (a.tema) s.theme = a.tema === 'claro' ? 'light' : 'dark';
+      if (a.recordatorio !== undefined) s.reminder = a.recordatorio || null;
+      if (a.aviso_cierre !== undefined) s.closeReminder = a.aviso_cierre || null;
+      return { state: { ...state, settings: s }, msg: 'Ajustes guardados.', reminders: !!(a.recordatorio || a.aviso_cierre) };
+    }
+    default:
+      return { error: 'Herramienta desconocida.' };
+  }
+}
+
+// ——— Conversación ———
+
+/** Historial en texto plano: así se puede cambiar de modelo o proveedor a mitad de charla. */
+export function historyForModel(chat) {
+  const out = [];
+  for (const m of chat) {
+    if (m.role === 'user') out.push({ role: 'user', text: m.text });
+    else if (m.role === 'assistant') {
+      const props = (m.proposals || []).map((p) => `[Propuesta «${p.title}»: ${({ pending: 'pendiente', applied: 'aplicada', dismissed: 'descartada', failed: 'falló' })[p.status] || p.status}]`);
+      const text = [m.text, ...props].filter(Boolean).join('\n');
+      if (text) out.push({ role: 'assistant', text });
+    }
+  }
+  // Los proveedores exigen alternar y empezar por la persona.
+  const merged = [];
+  for (const m of out) {
+    if (merged.length && merged[merged.length - 1].role === m.role) merged[merged.length - 1].text += `\n\n${m.text}`;
+    else merged.push({ ...m });
+  }
+  while (merged.length && merged[0].role !== 'user') merged.shift();
+  return merged.slice(-30);
+}
+
+/**
+ * Envía la conversación y deja que el modelo use herramientas hasta responder.
+ * Las de lectura se ejecutan; las que cambian algo se convierten en propuestas.
+ * Devuelve { text, proposals: [{ id, tool, args, title, lines, status }] }.
+ */
+export async function runAgent({ provider, key, model, state, today, chat, signal, maxSteps = 6 }) {
+  const ad = adapters[provider];
+  const conv = ad.start(systemPrompt(state, today), historyForModel(chat));
+  const proposals = [];
+  const texts = [];
+  for (let step = 0; step < maxSteps; step++) {
+    const res = await ad.send(conv, { key, model, tools: TOOLS, signal, provider });
+    if (res.text?.trim()) texts.push(res.text.trim());
+    if (!res.calls.length) break;
+    const results = res.calls.map((c) => {
+      if (c.name === 'leer_dias') return { ...c, result: readDays(state, c.args.desde, c.args.hasta, today) };
+      const d = describe(state, c.name, c.args, today);
+      if (d.error) return { ...c, result: { error: d.error } };
+      proposals.push({ id: uid(), tool: c.name, args: c.args, title: d.title, lines: d.lines, status: 'pending' });
+      return { ...c, result: { ok: true, estado: 'Propuesta mostrada; la persona decidirá si la aplica.' } };
+    });
+    ad.addResults(conv, res.raw, results);
+    if (step === maxSteps - 1) texts.push('(He parado aquí para no dar demasiadas vueltas.)');
+  }
+  return { text: texts.join('\n\n'), proposals };
+}
