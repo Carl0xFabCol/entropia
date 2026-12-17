@@ -122,7 +122,7 @@ test('el prompt incluye la memoria y las herramientas recordar/olvidar', () => {
 });
 
 test('el agente guarda y olvida recuerdos al momento', async () => {
-  const { runAgent, TOOLS } = await import('../js/ai-agent.js');
+  const { runAgent, TOOLS, READ_TOOLS } = await import('../js/ai-agent.js');
   const state = { goals: [], items: [], logs: {}, notes: {}, breaks: [], settings: {} };
   let ai = addMemory(emptyAi(), 'Vive en Madrid').ai;
   const oldId = ai.memory[0].id;
@@ -147,6 +147,6 @@ test('el agente guarda y olvida recuerdos al momento', async () => {
   assert.equal(out.proposals.length, 0);
   assert.deepEqual(out.memories.map((m) => m.action), ['saved', 'forgot']);
   assert.deepEqual(ai.memory.map((m) => m.text), ['Se ha mudado a Valencia']);
-  assert.equal(sent[0].tools.length, TOOLS.length + 2);
+  assert.equal(sent[0].tools.length, TOOLS.length + READ_TOOLS.length + 2);
   assert.match(sent[0].messages[0].content, /Vive en Madrid/);
 });

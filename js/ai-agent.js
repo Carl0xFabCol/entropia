@@ -120,7 +120,26 @@ export const MEMORY_TOOLS = [
   },
 ];
 
-export const READ_ONLY = new Set(['leer_dias']);
+/** Herramientas de lectura: el detalle se pide solo cuando hace falta. */
+export const READ_TOOLS = [
+  {
+    name: 'leer_progreso',
+    description: 'Resumen de cumplimiento de un periodo: media diaria, días perfectos y, por cada tarea, cuántos días se cumplió de los que tocaba. Úsala antes de responder sobre cómo va la persona, rachas, constancia o comparaciones. Solo lectura.',
+    parameters: obj({
+      periodo: { type: 'string', enum: ['semana', '30dias', 'mes', 'año'], description: 'semana = esta semana (desde el lunes); 30dias = últimos 30; mes = este mes; año = este año. Ignorado si das desde y hasta.' },
+      desde: str('Opcional: fecha inicial YYYY-MM-DD'),
+      hasta: str('Opcional: fecha final YYYY-MM-DD, incluida'),
+      id: str('Opcional: id de una tarea o de un objetivo para limitar el resumen'),
+    }),
+  },
+  {
+    name: 'leer_tarea',
+    description: 'Ficha completa de una tarea (hábito o evento): calendario, pausas, meta y sus marcas de los últimos 14 días. Solo lectura.',
+    parameters: obj({ id: str('id de la tarea') }, ['id']),
+  },
+];
+
+export const READ_ONLY = new Set(['leer_dias', 'leer_progreso', 'leer_tarea']);
 
 // ——— Contexto ———
 function itemLine(state, it, today) {
@@ -149,7 +168,112 @@ function dayLine(state, key, today) {
   return `${name}: ${pct(st.pct)} · ${parts.join(', ')}${note}`;
 }
 
-/** Lo que el modelo sabe de tus datos en cada mensaje. */
+const SHORT_DAYS = ['L', 'M', 'X', 'J', 'V', 'S', 'D'];
+const shortDays = (days) => (days.length === 7 ? 'diario' : days.join() === '0,1,2,3,4' ? 'L-V' : days.map((d) => SHORT_DAYS[d]).join(''));
+
+/** Contexto mínimo: lo justo para saber de qué se habla y a qué id referirse. */
+export function buildBaseContext(state, today) {
+  const active = state.items.filter((i) => !i.archived);
+  const archived = state.items.filter((i) => i.archived).length;
+  const brk = currentBreak(state, today);
+  const s = state.settings;
+  const item = (it) => {
+    const bits = [`${it.id} · ${it.kind === 'habit' ? 'hábito' : 'evento'} «${it.name}»`];
+    bits.push(it.kind === 'habit' ? shortDays(daysOn(it, today)) : it.date);
+    if (it.target) bits.push(`meta ${it.target}${it.unit ? ` ${it.unit}` : ''}`);
+    if (it.goalId) bits.push(`obj ${it.goalId}`);
+    if (it.kind === 'habit' && isPausedNow(it, today)) bits.push('en pausa');
+    return `- ${bits.join(' · ')}`;
+  };
+  // Los eventos pasados no hacen falta a diario: se consultan con leer_dias o leer_tarea.
+  const visible = active.filter((it) => it.kind === 'habit' || it.date >= addDays(today, -1));
+  const hidden = active.length - visible.length + archived;
+  const lines = [
+    `Hoy es ${longDate(today)} de ${today.slice(0, 4)} (${today}). Semana de lunes a domingo.`,
+    '',
+    '## Objetivos',
+    ...(state.goals.length ? state.goals.map((g) => `- ${g.id} · «${g.name}»${g.deadline ? ` · hasta ${g.deadline}` : ''}`) : ['(ninguno)']),
+    '',
+    '## Tareas',
+    ...(visible.length ? visible.map(item) : ['(ninguna)']),
+  ];
+  if (hidden) lines.push(`(${hidden} más entre eventos pasados y archivadas; consúltalas con leer_dias o leer_tarea si salen.)`);
+  lines.push('', '## Hoy y ayer', dayLine(state, today, today), dayLine(state, addDays(today, -1), today));
+  if (brk) lines.push('', `Vacaciones: del ${brk.from} ${brk.to ? `al ${brk.to}` : 'sin fecha de vuelta'}.`);
+  lines.push('', `Ajustes: tema ${s.theme === 'light' ? 'claro' : 'oscuro'} · recordatorio ${s.reminder || 'no'} · aviso de cierre ${s.closeReminder || 'no'}`);
+  return lines.join('\n');
+}
+
+function periodRange(periodo, today) {
+  if (periodo === 'semana') return [addDays(today, -weekday(today)), today];
+  if (periodo === 'mes') return [`${today.slice(0, 7)}-01`, today];
+  if (periodo === 'año') return [`${today.slice(0, 4)}-01-01`, today];
+  return [addDays(today, -29), today];
+}
+
+/** Resumen de cumplimiento de un tramo, por día y por tarea. */
+export function readProgress(state, { periodo, desde, hasta, id } = {}, today) {
+  let [from, to] = desde && hasta ? [desde, hasta] : periodRange(periodo, today);
+  if (!DATE.test(from) || !DATE.test(to)) return { error: 'Fechas con formato YYYY-MM-DD.' };
+  if (to < from) [from, to] = [to, from];
+  if (to > today) to = today;
+  if (from > to) return { error: 'Ese tramo aún no ha llegado.' };
+  const keys = range(from, to);
+  if (keys.length > 400) return { error: 'Como mucho 400 días por consulta.' };
+  const goal = id && state.goals.find((g) => g.id === id);
+  const only = id && !goal ? findItem(state, id) : null;
+  if (id && !goal && !only) return { error: `No hay ninguna tarea ni objetivo con id ${id}.` };
+  const per = new Map();
+  let sum = 0; let counted = 0; let perfect = 0; let rest = 0;
+  for (const k of keys) {
+    const st = dayStats(state, k, today, goal ? goal.id : null);
+    const items = only ? st.items.filter((i) => i.id === only.id) : st.items;
+    if (!items.length) { rest++; continue; }
+    let daySum = 0;
+    for (const it of items) {
+      const p = progress(it, st.log[it.id]);
+      daySum += p;
+      const acc = per.get(it.id) || { it, due: 0, done: 0, part: 0, total: 0 };
+      acc.due++; acc.part += p; if (p >= 1) acc.done++; acc.total += Number(st.log[it.id]) || 0;
+      per.set(it.id, acc);
+    }
+    const dp = daySum / items.length;
+    sum += dp; counted++; if (dp >= 1) perfect++;
+  }
+  return {
+    tramo: `${from} a ${to} (${keys.length} días)`,
+    ambito: goal ? `objetivo «${goal.name}»` : only ? `tarea «${only.name}»` : 'todo',
+    dias_con_tareas: counted,
+    dias_descanso: rest,
+    media_diaria: counted ? pct(sum / counted) : '—',
+    dias_al_100: perfect,
+    por_tarea: [...per.values()].sort((a, b) => a.part / a.due - b.part / b.due).map(({ it, due, done, part, total }) => (
+      `${it.id} «${it.name}»: ${done}/${due} días cumplidos (${pct(part / due)})${it.target ? ` · total ${total} ${it.unit || ''}`.trimEnd() : ''}`
+    )),
+  };
+}
+
+/** Ficha de una tarea. */
+export function readItem(state, id, today) {
+  const it = findItem(state, id);
+  if (!it) return { error: `No hay ninguna tarea con id ${id}.` };
+  const out = { ficha: itemLine(state, it, today).slice(2) };
+  if (it.kind === 'habit') {
+    out.calendario = (it.schedule || []).map((s) => `desde ${s.from}: ${dayNames(s.days)}`);
+    if (it.pauses?.length) out.pausas = it.pauses.map((p) => `${p.from} → ${p.to || 'sin fecha'}`);
+    const last = range(addDays(today, -13), today).filter((k) => itemsForDay(state, k).some((x) => x.id === it.id));
+    out.ultimos_14_dias = last.map((k) => {
+      const v = state.logs[k]?.[it.id];
+      return `${k}: ${it.target ? `${v || 0}/${it.target}` : progress(it, v) >= 1 ? '✓' : '✗'}`;
+    });
+  } else {
+    const v = state.logs[it.date]?.[it.id];
+    out.estado = it.date > today ? 'por venir' : progress(it, v) >= 1 ? 'hecho' : 'sin hacer';
+  }
+  return out;
+}
+
+/** Contexto completo: lo que el modelo sabe de tus datos en cada mensaje si se elige «todo». */
 export function buildContext(state, today, days = 30) {
   const active = state.items.filter((i) => !i.archived);
   const archived = state.items.filter((i) => i.archived);
@@ -199,7 +323,13 @@ export function actionsLog(chat) {
   return lines.slice(-20).join('\n');
 }
 
-export function systemPrompt(state, today, mode = 'importantes', chat = [], memory = null) {
+export const CONTEXT_MODES = {
+  minimo: 'Lo mínimo (consulta el resto cuando lo necesita)',
+  completo: 'Todo (incluye los últimos 30 días)',
+};
+
+export function systemPrompt(state, today, mode = 'importantes', chat = [], memory = null, ctx = 'minimo') {
+  const full = ctx === 'completo';
   const confirmRule = mode === 'nada'
     ? '- Los cambios se aplican en cuanto llamas a la herramienta. Di que ya está hecho; la persona puede deshacerlo con un botón.'
     : mode === 'todo'
@@ -216,7 +346,9 @@ ${confirmRule}
 - Usa los id del contexto para referirte a tareas existentes. Si algo es ambiguo, pregunta antes de proponer.
 - Prefiere hábitos pequeños y concretos. No propongas más de 3 hábitos nuevos de golpe salvo que te lo pidan.
 - Solo se pueden marcar hoy y ayer; el pasado no se reescribe.
-- Para fechas fuera del contexto usa leer_dias.
+${full
+    ? '- Para fechas fuera del contexto usa leer_dias; para resúmenes de un periodo, leer_progreso.'
+    : '- Solo ves un resumen mínimo: objetivos, tareas con su id, hoy y ayer. Antes de responder sobre cómo va, rachas, constancia, fechas pasadas o detalles de una tarea, consulta con leer_progreso, leer_tarea o leer_dias. Nunca inventes cifras ni marcas.'}
 ${memory ? `- Tienes memoria entre conversaciones. Cuando la persona te cuente algo que convenga saber más adelante (preferencias, horarios, por qué persigue un objetivo, qué le cuesta), guárdalo con recordar, sin pedir permiso y sin anunciarlo con mucho detalle. Si algo de tu memoria deja de ser cierto, usa olvidar y, si procede, recordar la versión nueva. Si te pide olvidar algo, hazlo.
 
 Tu memoria de conversaciones anteriores:
@@ -224,7 +356,7 @@ ${memory === true ? '(vacía todavía)' : memory}
 ` : ''}
 ${log ? `Cambios de herramientas en esta conversación (estado real, más reciente al final):\n${log}\n\n` : ''}Datos actuales de la persona:
 
-${buildContext(state, today)}`;
+${full ? buildContext(state, today) : buildBaseContext(state, today)}`;
 }
 
 /** Detalle de un tramo de días para la herramienta leer_dias. */
@@ -468,7 +600,7 @@ export function apply(state, name, a = {}, today) {
 // ——— Conversación ———
 
 /** Historial en texto plano: así se puede cambiar de modelo o proveedor a mitad de charla. */
-export function historyForModel(chat) {
+export function historyForModel(chat, limit = 30) {
   const out = [];
   for (const m of chat) {
     if (m.role === 'user') out.push({ role: 'user', text: m.text });
@@ -485,8 +617,9 @@ export function historyForModel(chat) {
     if (merged.length && merged[merged.length - 1].role === m.role) merged[merged.length - 1].text += `\n\n${m.text}`;
     else merged.push({ ...m });
   }
-  while (merged.length && merged[0].role !== 'user') merged.shift();
-  return merged.slice(-30);
+  const recent = merged.slice(-limit);
+  while (recent.length && recent[0].role !== 'user') recent.shift();
+  return recent;
 }
 
 /**
@@ -494,12 +627,15 @@ export function historyForModel(chat) {
  * Las de lectura se ejecutan; las que cambian algo se convierten en propuestas.
  * Devuelve { text, proposals: [{ id, tool, args, title, lines, status }] }.
  */
-export async function runAgent({ provider, key, model, state, today, chat, signal, maxSteps = 6, mode = 'todo', applyNow = null, memory = null }) {
+export async function runAgent({ provider, key, model, state, today, chat, signal, maxSteps = 6, mode = 'todo', applyNow = null, memory = null, context = 'minimo' }) {
   const ad = adapters[provider];
   const getState = typeof state === 'function' ? state : () => state;
   // memory = { block: texto de la memoria, remember(texto), forget(id) }; sin ella, no hay herramientas de memoria.
-  const tools = memory ? [...TOOLS, ...MEMORY_TOOLS] : TOOLS;
-  const conv = ad.start(systemPrompt(getState(), today, applyNow ? mode : 'todo', chat, memory ? (memory.block || true) : null), historyForModel(chat));
+  const tools = [...TOOLS, ...READ_TOOLS, ...(memory ? MEMORY_TOOLS : [])];
+  const conv = ad.start(
+    systemPrompt(getState(), today, applyNow ? mode : 'todo', chat, memory ? (memory.block || true) : null, context),
+    historyForModel(chat, context === 'completo' ? 30 : 20),
+  );
   const memories = [];
   const proposals = [];
   const texts = [];
@@ -537,6 +673,8 @@ export async function runAgent({ provider, key, model, state, today, chat, signa
       seen.add(sig);
       const cur = getState();
       if (c.name === 'leer_dias') return { ...c, result: readDays(cur, c.args.desde, c.args.hasta, today) };
+      if (c.name === 'leer_progreso') return { ...c, result: readProgress(cur, c.args || {}, today) };
+      if (c.name === 'leer_tarea') return { ...c, result: readItem(cur, c.args?.id, today) };
       if (memory && c.name === 'recordar') {
         const r = memory.remember(c.args?.texto);
         if (r?.error) return { ...c, result: { error: r.error } };
