@@ -23,6 +23,7 @@ export function summarize(state) {
     habits: state.items.filter((i) => i.kind === 'habit' && !i.archived).length,
     events: state.items.filter((i) => i.kind === 'event').length,
     days: days.length,
+    notes: Object.keys(state.notes || {}).length,
     from: days[0] || null,
     to: days[days.length - 1] || null,
   };

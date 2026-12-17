@@ -66,6 +66,6 @@ test('copia: tolera BOM y marca la app como configurada', () => {
 });
 
 test('copia: resumen y nombre de archivo', () => {
-  assert.deepEqual(summarize(sample()), { goals: 1, habits: 2, events: 1, days: 2, from: '2026-12-01', to: '2026-12-02' });
+  assert.deepEqual(summarize(sample()), { goals: 1, habits: 2, events: 1, days: 2, notes: 0, from: '2026-12-01', to: '2026-12-02' });
   assert.equal(backupFileName('2026-12-17'), 'entropia-copia-2026-12-17.json');
 });

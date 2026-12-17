@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { addDays, weekday, range } from '../js/dates.js';
 import { dayStats, level, canEdit, isScheduled, yearStats, progress, toCSV, daySummary } from '../js/logic.js';
-import { emptyState, setLog, upsertItem, removeItem, togglePause, normalize, isPausedNow, pauseEnd, startBreak, endBreak, currentBreak } from '../js/store.js';
+import { emptyState, setLog, upsertItem, removeItem, togglePause, normalize, isPausedNow, pauseEnd, startBreak, endBreak, currentBreak, setNote } from '../js/store.js';
 
 const TODAY = '2026-12-17'; // jueves
 const habit = (o = {}) => ({ id: 'h1', kind: 'habit', name: 'Leer', goalId: null, days: [0, 1, 2, 3, 4, 5, 6],
@@ -160,4 +160,15 @@ test('terminar vacaciones: cierra ayer o anula si no empezaron', () => {
 test('vacaciones viajan en la copia de seguridad', () => {
   const s = normalize({ items: [], breaks: [{ id: 'b', from: '2026-12-20', to: null }, 'basura'] });
   assert.deepEqual(s.breaks, [{ id: 'b', from: '2026-12-20', to: null }]);
+});
+
+test('nota del día: se guarda recortada, vacía se borra y viaja en CSV', () => {
+  let s = setNote(emptyState(), TODAY, '  Llovió, pero salí a correr  ');
+  assert.equal(s.notes[TODAY], 'Llovió, pero salí a correr');
+  s = setNote(s, TODAY, 'x'.repeat(400));
+  assert.equal(s.notes[TODAY].length, 280);
+  assert.match(toCSV(setNote(s, TODAY, 'Día "raro"')), /2026-12-17,"Día ""raro""",nota/);
+  s = setNote(s, TODAY, '   ');
+  assert.deepEqual(s.notes, {});
+  assert.deepEqual(normalize({ items: [], notes: { '2026-12-01': ' hola ', basura: 'x', '2026-12-02': 5 } }).notes, { '2026-12-01': 'hola' });
 });

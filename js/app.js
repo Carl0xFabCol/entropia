@@ -7,7 +7,7 @@ import {
 } from './logic.js';
 import {
   load, save, clear, normalize, emptyState, uid, setLog, upsertGoal, deleteGoal, upsertItem,
-  removeItem, togglePause, isPausedNow, pauseEnd, currentBreak, startBreak, endBreak,
+  removeItem, togglePause, isPausedNow, pauseEnd, currentBreak, startBreak, endBreak, setNote, NOTE_MAX,
 } from './store.js';
 import { icons } from './icons.js';
 import * as reminders from './reminders.js';
@@ -68,8 +68,20 @@ function cellClass(st, key, extra = '') {
   else if (st.kind === 'none') c += ' none';
   else if (st.kind === 'done') c += ` l${level(st.pct)}`;
   if (st.brk && st.kind !== 'done') c += ' brk';
+  if (key && state.notes?.[key]) c += ' has-note';
   if (key === today) c += ' today';
   return `${c} ${extra}`.trim();
+}
+
+/** Campo de la nota del día. Se guarda mientras escribes, sin repintar la pantalla. */
+function noteField(key, label) {
+  const v = state.notes?.[key] || '';
+  return `
+    <div class="field note-field">
+      <label for="note-${key}" class="section-title">${esc(label)}</label>
+      <textarea id="note-${key}" class="input note" data-note="${key}" maxlength="${NOTE_MAX}" rows="2"
+        placeholder="¿Qué pasó? Una línea basta: por qué salió bien, o por qué no.">${esc(v)}</textarea>
+    </div>`;
 }
 
 function statusText(st) {
@@ -212,6 +224,8 @@ function viewHoy() {
       ${tasks}
     </section>
 
+    ${noteField(key, isToday ? 'Nota de hoy' : 'Nota de ayer')}
+
     <section class="card stack">
       <div class="row-between">
         <div style="font-size:14px;font-weight:600">Últimas 20 semanas</div>
@@ -295,6 +309,7 @@ function viewMapa() {
       <span class="cell gap"></span><span>Descanso</span>
       <span class="cell future gap"></span><span>Por venir</span>
       <span class="cell brk gap"></span><span>Vacaciones</span>
+      <span class="cell has-note gap"></span><span>Con nota</span>
     </div>
 
     <section class="card day-card" aria-live="polite">
@@ -307,6 +322,7 @@ function viewMapa() {
       </div>
       ${selItems ? `<div class="stack">${selItems}</div>` : ''}
       ${sel.items.length && !editable && sel.kind === 'done' ? '<p class="hint">Solo puedes marcar hoy y ayer, para que el mapa sea honesto.</p>' : ''}
+      ${canEdit(ui.mapSel, today) ? noteField(ui.mapSel, 'Nota del día') : state.notes?.[ui.mapSel] ? `<blockquote class="note-text">${esc(state.notes[ui.mapSel])}</blockquote>` : ''}
     </section>
   </main>
   ${nav('mapa')}`;
@@ -655,7 +671,7 @@ function sheetSettings() {
     ${ui.installEvent ? '<button type="button" class="btn block" data-act="install">Instalar Entropía</button>' : ''}
     ${iosHint ? '<p class="hint">Para instalarla en iPhone: botón Compartir y luego «Añadir a pantalla de inicio».</p>' : ''}
     <button type="button" class="btn danger block" data-act="wipe">${ui.confirmWipe === 'all' ? 'Toca otra vez para borrar todo' : 'Borrar todos los datos'}</button>
-    <p class="hint" style="text-align:center">Entropía 0.3 · datos locales</p>
+    <p class="hint" style="text-align:center">Entropía 0.4 · datos locales</p>
   </div>`;
 }
 
@@ -700,6 +716,7 @@ function summaryList(st) {
     <li>${plural(s.goals, 'objetivo', 'objetivos')}</li>
     <li>${plural(s.habits, 'hábito activo', 'hábitos activos')}${s.events ? ` y ${plural(s.events, 'evento', 'eventos')}` : ''}</li>
     <li>${plural(s.days, 'día con marcas', 'días con marcas')}${range}</li>
+    ${s.notes ? `<li>${plural(s.notes, 'nota', 'notas')}</li>` : ''}
   </ul>`;
 }
 
@@ -1037,6 +1054,25 @@ function applyState(next) {
   commit(next);
   location.hash = '#hoy';
 }
+
+let noteTimer = null;
+function saveNote(el) {
+  clearTimeout(noteTimer);
+  const key = el.dataset.note;
+  if (!canEdit(key, today) || (state.notes?.[key] || '') === el.value.trim()) return;
+  state = setNote(state, key, el.value);
+  save(state);
+}
+document.addEventListener('input', (e) => {
+  const el = e.target.closest('[data-note]');
+  if (!el) return;
+  clearTimeout(noteTimer);
+  noteTimer = setTimeout(() => saveNote(el), 300);
+});
+document.addEventListener('focusout', (e) => {
+  const el = e.target.closest?.('[data-note]');
+  if (el) saveNote(el);
+});
 
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && ui.sheet) closeSheet();

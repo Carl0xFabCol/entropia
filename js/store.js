@@ -10,6 +10,7 @@ export function emptyState() {
     items: [],
     logs: {},
     breaks: [],
+    notes: {},
     settings: { onboarded: false, reminder: null, closeReminder: null },
   };
 }
@@ -28,9 +29,31 @@ export function normalize(raw) {
     goals: Array.isArray(raw.goals) ? raw.goals : [],
     items: Array.isArray(raw.items) ? raw.items.map((it) => ({ pauses: [], end: null, target: null, unit: '', goalId: null, ...it })) : [],
     logs: raw.logs && typeof raw.logs === 'object' ? raw.logs : {},
+    notes: cleanNotes(raw.notes),
     breaks: Array.isArray(raw.breaks) ? raw.breaks.filter((b) => b && typeof b.from === 'string') : [],
     settings: { ...base.settings, ...(raw.settings || {}) },
   };
+}
+
+export const NOTE_MAX = 280;
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
+
+function cleanNotes(raw) {
+  const notes = {};
+  if (!raw || typeof raw !== 'object') return notes;
+  for (const [k, v] of Object.entries(raw)) {
+    if (DAY.test(k) && typeof v === 'string' && v.trim()) notes[k] = v.trim().slice(0, NOTE_MAX);
+  }
+  return notes;
+}
+
+/** Nota del día: una línea para recordar qué pasó. Vacía la borra. */
+export function setNote(state, key, text) {
+  const notes = { ...(state.notes || {}) };
+  const t = String(text || '').trim().slice(0, NOTE_MAX);
+  if (t) notes[key] = t;
+  else delete notes[key];
+  return { ...state, notes };
 }
 
 export function load(storage = globalThis.localStorage) {
