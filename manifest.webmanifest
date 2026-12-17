@@ -4,7 +4,7 @@
   "description": "Tus días como casillas de color: progreso hacia tus objetivos como suma de pequeños logros.",
   "lang": "es",
   "id": "./",
-  "start_url": "./#/hoy",
+  "start_url": "./#hoy",
   "scope": "./",
   "display": "standalone",
   "orientation": "portrait",
@@ -18,7 +18,7 @@
     { "src": "icons/icon.svg", "sizes": "any", "type": "image/svg+xml" }
   ],
   "shortcuts": [
-    { "name": "Mapa del año", "url": "./#/mapa" },
-    { "name": "Objetivos", "url": "./#/objetivos" }
+    { "name": "Mapa del año", "url": "./#mapa" },
+    { "name": "Objetivos", "url": "./#objetivos" }
   ]
 }

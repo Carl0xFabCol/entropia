@@ -135,7 +135,7 @@ function ring(st, celebrate) {
 
 function nav(current) {
   const tab = (id, label, icon) =>
-    `<a href="#/${id}" ${current === id ? 'aria-current="page"' : ''}>${icon}${label}</a>`;
+    `<a href="#${id}" ${current === id ? 'aria-current="page"' : ''}>${icon}${label}</a>`;
   return `
     <button type="button" class="fab" data-act="new-item" aria-label="Añadir hábito o evento">${icons.plus}</button>
     <nav class="tabs" aria-label="Secciones"><div class="inner">
@@ -206,7 +206,7 @@ function viewHoy() {
     <section class="card stack">
       <div class="row-between">
         <div style="font-size:14px;font-weight:600">Últimas 20 semanas</div>
-        <a href="#/mapa" style="font-size:13px;text-decoration:none;padding:6px 0">Ver el año</a>
+        <a href="#mapa" style="font-size:13px;text-decoration:none;padding:6px 0">Ver el año</a>
       </div>
       <div class="strip-wrap" aria-hidden="true">
         <div class="strip-days"><div>L</div><div></div><div>X</div><div></div><div>V</div><div></div><div>D</div></div>
@@ -497,7 +497,7 @@ function finishOnboarding(reminder) {
       target: t.target || null, unit: t.unit || '', start: today, end: null, pauses: [],
     });
   }
-  location.hash = '#/hoy';
+  location.hash = "#hoy";
   commit(next);
 }
 

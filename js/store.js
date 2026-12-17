@@ -41,11 +41,16 @@ export function load(storage = globalThis.localStorage) {
 }
 
 export function save(state, storage = globalThis.localStorage) {
-  storage.setItem(KEY, JSON.stringify(state));
+  try {
+    storage.setItem(KEY, JSON.stringify(state));
+    return true;
+  } catch {
+    return false; // almacenamiento bloqueado o lleno: la sesión sigue en memoria
+  }
 }
 
 export function clear(storage = globalThis.localStorage) {
-  storage.removeItem(KEY);
+  try { storage.removeItem(KEY); } catch { /* nada que borrar */ }
 }
 
 // ——— Cambios sobre el estado. Devuelven un estado nuevo; no mutan. ———

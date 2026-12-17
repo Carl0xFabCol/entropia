@@ -54,7 +54,7 @@ self.addEventListener('notificationclick', (e) => {
   e.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((list) => {
       const open = list.find((c) => 'focus' in c);
-      return open ? open.focus() : self.clients.openWindow('./#/hoy');
+      return open ? open.focus() : self.clients.openWindow('./#hoy');
     }),
   );
 });
