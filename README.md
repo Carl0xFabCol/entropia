@@ -10,7 +10,7 @@ Tus días como casillas de color. Entropía muestra el progreso hacia tus objeti
 - **Mapa**: el año entero en casillas, con filtro por objetivo (cada objetivo tiene su color), días al 100 %, media del año y mejor mes. Toca una casilla para ver el detalle.
 - **Objetivos**: objetivos con su mini mapa, y los hábitos y eventos que agrupan. Pausar un hábito lo saca del cálculo sin borrar su historial.
 - **Bienvenida** de menos de un minuto: objetivo, de 1 a 3 hábitos con plantillas y recordatorio.
-- **Ajustes**: tema oscuro o claro, recordatorio diario, aviso de cierre del día, exportar a JSON o CSV, importar copia, borrar datos.
+- **Ajustes**: tema oscuro o claro, recordatorio diario, aviso de cierre del día, copia de seguridad (guardar y restaurar, también desde la bienvenida en un dispositivo nuevo, con opción de deshacer), exportar CSV, borrar datos.
 - Funciona **sin conexión** y se **instala** como app (PWA).
 
 ### Reglas del color
@@ -52,6 +52,7 @@ css/app.css             estilos y paleta
 js/app.js               pantallas y acciones
 js/logic.js             reglas: qué toca cada día, cumplimiento, niveles, resumen del año
 js/store.js             datos en localStorage y cambios sobre ellos
+js/backup.js            copia de seguridad: crear, leer y validar el archivo
 js/dates.js             fechas locales 'YYYY-MM-DD', semana de lunes a domingo
 js/reminders.js         avisos del navegador
 tests/                  pruebas con node:test
@@ -59,7 +60,9 @@ tests/                  pruebas con node:test
 
 ## Datos
 
-Todo vive en el dispositivo (`localStorage`, clave `entropia:v1`). No hay cuenta ni servidor. Exporta una copia JSON desde Ajustes de vez en cuando.
+Todo vive en el dispositivo (`localStorage`, clave `entropia:v1`). No hay cuenta ni servidor. Para no perder nada, o para pasar a otro dispositivo, usa **Ajustes → Guardar copia de seguridad**: crea un archivo `entropia-copia-AAAA-MM-DD.json` (en el móvil se abre el menú de compartir para mandarlo a Drive, iCloud, correo…). En el dispositivo nuevo, toca **Ya uso Entropía: restaurar una copia** en la bienvenida, o **Ajustes → Restaurar una copia**. Restaurar sustituye todos los datos (objetivos, hábitos, días marcados y ajustes) tras mostrar un resumen, y se puede deshacer.
+
+Formato del archivo: `{ "app": "entropia", "format": 1, "exportedAt": "…", "data": { …estado… } }`. También se aceptan las copias de la versión 0.1 (el estado sin cabecera). La lógica está en `js/backup.js`.
 
 Los avisos llegan mientras el navegador mantiene viva la app. Los avisos con la app cerrada del todo necesitan notificaciones push con servidor, previstas para cuando haya cuenta y sincronización.
 
