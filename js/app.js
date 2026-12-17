@@ -50,6 +50,7 @@ const ui = {
   aiOnlyFree: false,
   aiOnlyActive: false,
   aiMaintaining: false,
+  aiMaintainedAt: 0,
   finMonth: today.slice(0, 7),
   finKind: 'gasto',
   week: null,
@@ -1154,13 +1155,17 @@ function renderSheet() {
   if (!s) { sheetRoot.innerHTML = ''; return; }
   const body = { item: sheetItem, goal: sheetGoal, project: sheetProject, milestone: sheetMilestone, win: sheetWin, money: sheetMoney, qty: sheetQty, settings: sheetSettings, restore: sheetRestore, 'ai-models': sheetModels, 'ai-prov': sheetProviders, 'ai-history': sheetHistory, 'ai-memory': sheetMemory }[s.type](s);
   const wasOpen = !!sheetRoot.firstElementChild;
+  // Al repintar una hoja abierta se conserva dónde estaba el scroll.
+  const prev = wasOpen && sheetRoot.querySelector('.sheet');
+  const top = prev ? prev.scrollTop : 0;
   sheetRoot.innerHTML = `
     <div class="sheet-backdrop" data-act="close-sheet" style="${wasOpen ? 'animation:none' : ''}">
       <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="sheet-title" style="${wasOpen ? 'animation:none' : ''}">
         <div class="grab" aria-hidden="true"></div>${body}
       </div>
     </div>`;
-  if (!wasOpen) sheetRoot.querySelector('input:not([type=hidden]), select, button:not(.grab)')?.focus({ preventScroll: true });
+  if (wasOpen) { const sh = sheetRoot.querySelector('.sheet'); if (sh) sh.scrollTop = top; }
+  else sheetRoot.querySelector('input:not([type=hidden]), select, button:not(.grab)')?.focus({ preventScroll: true });
 }
 
 function openSheet(sheet) {
@@ -1258,13 +1263,18 @@ function setHealth(k, modelId, h) {
 async function maintainModels() {
   if (ui.aiMaintaining || !navigator.onLine) return;
   ui.aiMaintaining = true;
+  ui.aiMaintainedAt = Date.now();
+  let changed = false;
   try {
     for (const k of [...ai.keys]) {
       const stale = !k.fetchedAt || Date.now() - Date.parse(k.fetchedAt) > 24 * 3600e3 || (k.models || []).some((m) => !m.tags || toolOnly(m));
       if (!stale) continue;
       try {
         const models = slimModels(k.provider, await listModels(k.provider, k.key));
-        if (models.length) ai = { ...ai, keys: ai.keys.map((x) => (x.id === k.id ? { ...x, models, fetchedAt: new Date().toISOString() } : x)) };
+        if (models.length) {
+          ai = { ...ai, keys: ai.keys.map((x) => (x.id === k.id ? { ...x, models, fetchedAt: new Date().toISOString() } : x)) };
+          changed = true;
+        }
       } catch { /* sin red o clave caducada: se queda la lista que había */ }
     }
     saveAi(ai);
@@ -1273,6 +1283,7 @@ async function maintainModels() {
         const h = await checkModel(k, m);
         if (h.ok === null) continue;
         setHealth(k, m.id, h);
+        changed = true;
         saveAi(ai);
         if (ui.sheet?.type === 'ai-models') renderSheet();
         if (k.provider === 'google') await new Promise((r) => setTimeout(r, 1200));
@@ -1280,7 +1291,9 @@ async function maintainModels() {
     }
   } finally {
     ui.aiMaintaining = false;
-    if (route() === 'ia' && !ui.aiBusy && document.activeElement?.id !== 'ai-input') render();
+    // Solo repinta si algo cambió: repintar siempre volvía a lanzar la comprobación
+    // y la pantalla se redibujaba sin parar (scroll al inicio, toques perdidos).
+    if (changed && route() === 'ia' && !ui.aiBusy && document.activeElement?.id !== 'ai-input') render();
   }
 }
 
@@ -1512,6 +1525,7 @@ async function addKey(form) {
   if (!models) return;
   const entry = { id: uid(), provider, key, models, addedAt: new Date().toISOString(), fetchedAt: new Date().toISOString() };
   ai = { ...ai, keys: [...ai.keys, entry] };
+  ui.aiMaintainedAt = 0; // que la próxima vista de IA compruebe ya sus modelos gratuitos
   if (!currentPick({ ...ai, keys: ai.keys.filter((k) => k.id !== entry.id) })) ai.pick = { keyId: entry.id, model: preferredModel(provider, models) };
   saveAi(ai);
   renderSheet(); // el campo vuelve vacío y la clave aparece en la lista
@@ -2208,7 +2222,7 @@ function render() {
   app.innerHTML = views[r]();
   const titles = { hoy: 'Hoy', mapa: 'Mapa', proyectos: 'Proyectos', semana: 'Semana', finanzas: 'Finanzas', ia: 'IA' };
   document.title = `${titles[r]} · Entropía`;
-  if (r === 'ia') { afterIaRender(chatFocused, y); if (!ui.aiMaintaining && ai.keys.length) setTimeout(maintainModels, 400); }
+  if (r === 'ia') { afterIaRender(chatFocused, y); if (!ui.aiMaintaining && ai.keys.length && Date.now() - ui.aiMaintainedAt > 10 * 60e3) { ui.aiMaintainedAt = Date.now(); setTimeout(maintainModels, 400); } }
   if (ui.sheet) renderSheet();
 }
 
