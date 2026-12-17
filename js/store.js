@@ -15,6 +15,7 @@ export function emptyState() {
     milestones: [],
     wins: [],
     money: [],
+    assets: [],
     settings: { onboarded: false, reminder: null, closeReminder: null },
   };
 }
@@ -40,6 +41,8 @@ export function normalize(raw) {
     wins: list(raw.wins, (w) => DAY.test(w.date) && typeof w.text === 'string').map((w) => ({ projectId: null, source: 'manual', ...w })),
     money: list(raw.money, (m) => DAY.test(m.date) && (m.kind === 'gasto' || m.kind === 'ingreso') && Number.isInteger(m.amount) && m.amount > 0)
       .map((m) => ({ category: 'Otros', note: '', projectId: null, via: 'manual', ...m })),
+    assets: list(raw.assets, (a) => typeof a.name === 'string' && Number.isInteger(a.value) && a.value >= 0)
+      .map((a) => ({ kind: 'activo', category: 'Otros', updated: null, ...a })),
     settings: { ...base.settings, ...(raw.settings || {}) },
   };
 }
@@ -170,6 +173,15 @@ export function deleteWin(state, id) {
 /** Gasto o ingreso. amount en céntimos, siempre positivo. */
 export function upsertMoney(state, m) {
   return { ...state, money: upsert(state.money || [], { category: 'Otros', note: '', projectId: null, via: 'manual', ...m }) };
+}
+
+/** Un activo (cuenta, inversión, casa…) o una deuda, con su valor actual en céntimos. */
+export function upsertAsset(state, a) {
+  return { ...state, assets: upsert(state.assets || [], { kind: 'activo', category: 'Otros', ...a }) };
+}
+
+export function deleteAsset(state, id) {
+  return { ...state, assets: (state.assets || []).filter((a) => a.id !== id) };
 }
 
 export function deleteMoney(state, id) {

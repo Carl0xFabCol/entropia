@@ -12,7 +12,7 @@ Tus días como casillas de color. Entropía muestra el progreso hacia tus objeti
 - **Logros**: lo que se consigue fuera de lo programado (un commit, una llamada, una versión). Se apuntan en Hoy, en un proyecto o con el agente. No cambian el color del día: el mapa los marca con un punto en el centro de la casilla. Un ingreso enlazado a un proyecto cuenta como logro suyo.
 - **Hoy** separa las tareas en Vida y Proyectos cuando hay de los dos, y muestra «Registrado hoy». El **Mapa** se filtra por Vida, Proyectos u objetivo.
 - **Semana**: qué se movió (logros e hitos por proyecto), qué se paró, y la nota de la semana y del día en Markdown para Obsidian (descarga, o guardado directo en la carpeta del vault en Chrome y Edge de escritorio: `Entropía/Semanas/AAAA-Wnn.md` y `Entropía/Días/AAAA-MM-DD.md`).
-- **Finanzas**: gastos e ingresos por mes, balance, gráfico por categoría y movimientos. Se apuntan a mano o diciéndoselo al agente («me he gastado 2,40 en un café y he cobrado 600 por la web»).
+- **Finanzas**: ingresos, gastos y patrimonio (activos y deudas) por mes, año o total. Panel central con dos círculos por categoría, uno de flujo (ingresos fuera, gastos dentro) y otro de patrimonio, cada uno de tamaño según su valor neto. Categorías personalizables (nombre y color). Se apuntan a mano o diciéndoselo al agente («me he gastado 2,40 en un café y he cobrado 600 por la web»).
 - **Bienvenida** de menos de un minuto: objetivo, de 1 a 3 hábitos con plantillas y recordatorio.
 - **Nota del día**: una línea opcional en Hoy (hoy y ayer) que se ve al tocar ese día en el mapa; los días con nota llevan un punto. Va en la copia y en el CSV.
 - **Ajustes**: tema oscuro o claro, **vacaciones** (pausan todos los hábitos entre dos fechas, desde ayer como pronto; esos días se pintan rayados y no cuentan como fallo, los eventos sí cuentan), recordatorio diario, aviso de cierre del día, copia de seguridad (guardar y restaurar, también desde la bienvenida en un dispositivo nuevo, con opción de deshacer), exportar CSV, borrar datos.
@@ -58,7 +58,7 @@ js/app.js               pantallas y acciones
 js/logic.js             reglas: qué toca cada día, cumplimiento, niveles, resumen del año
 js/store.js             datos en localStorage y cambios sobre ellos
 js/backup.js            copia de seguridad: crear, leer y validar el archivo
-js/money.js             finanzas: importes, categorías y resumen del mes
+js/money.js             finanzas: importes, categorías, resúmenes y patrimonio
 js/export-md.js         notas del día y de la semana en Markdown
 js/vault.js             guardar notas en una carpeta (vault de Obsidian)
 js/dates.js             fechas locales 'YYYY-MM-DD', semana de lunes a domingo

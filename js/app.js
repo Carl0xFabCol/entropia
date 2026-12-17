@@ -10,9 +10,9 @@ import {
   load, save, clear, normalize, emptyState, uid, setLog, upsertGoal, deleteGoal, upsertItem,
   removeItem, togglePause, isPausedNow, pauseEnd, currentBreak, startBreak, endBreak, setNote, NOTE_MAX,
   upsertProject, deleteProject, upsertMilestone, toggleMilestone, deleteMilestone, addWin, deleteWin,
-  upsertMoney, deleteMoney, WIN_MAX, WIN_SOURCES,
+  upsertMoney, deleteMoney, upsertAsset, deleteAsset, WIN_MAX, WIN_SOURCES,
 } from './store.js';
-import { CATEGORIES, CAT_COLORS, fmtMoney, parseAmount, monthSummary, addMonths, monthOf } from './money.js';
+import { CAT_COLORS, OTHER, CAT_MAX, categories, catColor as moneyColor, setCategories, fmtMoney, parseAmount, periodSummary, monthSummary, addMonths, monthOf, assetSummary, bubbleSizes } from './money.js';
 import { dayMarkdown, weekMarkdown, weekId } from './export-md.js';
 import { vaultSupported, writeToVault } from './vault.js';
 import { icons } from './icons.js';
@@ -52,7 +52,10 @@ const ui = {
   aiMaintaining: false,
   aiMaintainedAt: 0,
   finMonth: today.slice(0, 7),
+  finYear: Number(today.slice(0, 4)),
+  finPeriod: 'mes',
   finKind: 'gasto',
+  catKind: 'gasto',
   week: null,
 };
 
@@ -204,12 +207,14 @@ function nav(current) {
     `<a href="#${id}" ${current === id || (id === 'proyectos' && current === 'semana') ? 'aria-current="page"' : ''}>${icon}${label}</a>`;
   const fab = current === 'ia' ? ''
     : current === 'finanzas'
-      ? `<button type="button" class="fab" data-act="new-money" aria-label="Apuntar gasto o ingreso">${icons.plus}</button>`
+      ? ui.finKind === 'patrimonio'
+        ? `<button type="button" class="fab" data-act="new-asset" aria-label="Añadir activo o deuda">${icons.plus}</button>`
+        : `<button type="button" class="fab" data-act="new-money" aria-label="Apuntar gasto o ingreso">${icons.plus}</button>`
       : `<button type="button" class="fab" data-act="new-item" aria-label="Añadir hábito o evento">${icons.plus}</button>`;
   return `
     ${fab}
     <nav class="tabs ${state.settings.ai ? 'five' : 'four'}" aria-label="Secciones"><div class="inner">
-      ${tab('hoy', 'Hoy', icons.sun)}${state.settings.ai ? tab('ia', 'IA', icons.spark) : ''}${tab('mapa', 'Mapa', icons.grid)}${tab('proyectos', 'Proyectos', icons.folder)}${tab('finanzas', 'Finanzas', icons.pie)}
+      ${tab('hoy', 'Hoy', icons.sun)}${state.settings.ai ? tab('ia', 'IA', icons.spark) : ''}${tab('mapa', 'Mapa', icons.grid)}${tab('proyectos', 'Proyectos', icons.folder)}${tab('finanzas', 'Finanzas', icons.wallet)}
     </div></nav>`;
 }
 
@@ -615,24 +620,35 @@ function viewSemana() {
 }
 
 // ——— Finanzas ———
-function catColor(kind, name) {
-  const i = CATEGORIES[kind].indexOf(name);
-  return CAT_COLORS[(i < 0 ? CATEGORIES[kind].length - 1 : i) % CAT_COLORS.length];
-}
+const catColor = (kind, name) => moneyColor(state, kind, name);
+const pctOf = (v, total) => (total ? `${Math.round((v / total) * 100)} %` : '');
 
-function donut(cats, kind, total) {
-  const r = 52;
+/** Un anillo de segmentos por categoría. Sin datos, un anillo gris. */
+function ringSegs(cats, kind, cx, r, width) {
+  const total = cats.reduce((a, x) => a + x.total, 0);
+  if (!total) return `<circle cx="${cx}" cy="${cx}" r="${r}" fill="none" stroke="var(--zero)" stroke-width="${width}"/>`;
   const c = 2 * Math.PI * r;
   let acc = 0;
-  const segs = cats.map((x) => {
+  return cats.map((x) => {
     const len = (x.total / total) * c;
-    const gap = cats.length > 1 ? 2 : 0;
-    const seg = `<circle cx="66" cy="66" r="${r}" fill="none" stroke="${catColor(kind, x.name)}" stroke-width="18"
+    const gap = cats.length > 1 ? Math.min(2, len / 3) : 0;
+    const seg = `<circle cx="${cx}" cy="${cx}" r="${r.toFixed(2)}" fill="none" stroke="${catColor(kind, x.name)}" stroke-width="${width}"
       stroke-dasharray="${Math.max(len - gap, 0.5).toFixed(2)} ${c.toFixed(2)}" stroke-dashoffset="${(-acc).toFixed(2)}"/>`;
     acc += len;
     return seg;
   }).join('');
-  return `<svg width="132" height="132" viewBox="0 0 132 132" aria-hidden="true"><g transform="rotate(-90 66 66)">${segs}</g></svg>`;
+}
+
+/** Periodo elegido en Finanzas: fechas, etiqueta y si se puede avanzar. */
+function finRange() {
+  const p = ui.finPeriod;
+  if (p === 'año') {
+    const y = ui.finYear;
+    return { from: `${y}-01-01`, to: `${y}-12-31`, label: String(y), next: y < Number(today.slice(0, 4)), step: true };
+  }
+  if (p === 'total') return { from: '0000-01-01', to: '9999-12-31', label: 'Desde el principio', next: false, step: false };
+  const [y, m] = ui.finMonth.split('-').map(Number);
+  return { from: `${ui.finMonth}-01`, to: `${ui.finMonth}-31`, label: `${capitalize(MONTHS[m - 1])} ${y}`, next: ui.finMonth < today.slice(0, 7), step: true };
 }
 
 function moneyRow(m) {
@@ -646,53 +662,181 @@ function moneyRow(m) {
     </button>`;
 }
 
+function assetRow(a) {
+  const debt = a.kind === 'deuda';
+  return `
+    <button type="button" class="money-row" data-act="edit-asset" data-id="${a.id}">
+      <span class="sw" style="background:${debt ? '#FF8A75' : catColor('patrimonio', a.category)}" aria-hidden="true"></span>
+      <div class="body"><div class="name">${esc(a.name)}</div><div class="meta">${debt ? 'Deuda' : esc(a.category)}${a.updated ? ` · al ${esc(shortDate(a.updated))}` : ''}</div></div>
+      <span class="amt ${debt ? 'gasto' : ''}">${debt ? '−' : ''}${fmtMoney(a.value)}</span>
+    </button>`;
+}
+
+function breakdown(cats, kind, total) {
+  if (!cats.length) return '';
+  return `<ul class="breakdown" aria-label="Por categoría">${cats.map((x) => `
+    <li>
+      <span class="sw" style="background:${catColor(kind, x.name)}" aria-hidden="true"></span>
+      <span class="n">${esc(x.name)}</span>
+      <span class="p muted">${pctOf(x.total, total)}</span>
+      <span class="a num">${fmtMoney(x.total)}</span>
+      <span class="bar" aria-hidden="true"><span style="width:${total ? (x.total / total) * 100 : 0}%;background:${catColor(kind, x.name)}"></span></span>
+    </li>`).join('')}</ul>`;
+}
+
 function viewFinanzas() {
-  const ym = ui.finMonth;
-  const sum = monthSummary(state, ym);
+  const rg = finRange();
+  const sum = periodSummary(state, rg.from, rg.to);
+  const pat = assetSummary(state);
   const kind = ui.finKind;
-  const cats = sum.cats[kind];
-  const total = kind === 'gasto' ? sum.gastos : sum.ingresos;
-  const [y, m] = ym.split('-').map(Number);
-  const chart = cats.length ? `
-    <section class="card fin-chart">
-      <div class="donut">${donut(cats, kind, total)}
-        <div class="center"><div class="v num">${fmtMoney(total)}</div><div class="k">${kind === 'gasto' ? 'gastado' : 'ingresado'}</div></div>
-      </div>
-      <ul class="legend-list" aria-label="${kind === 'gasto' ? 'Gastos' : 'Ingresos'} por categoría">
-        ${cats.map((x) => `<li><span class="sw" style="background:${catColor(kind, x.name)}" aria-hidden="true"></span><span class="n">${esc(x.name)}</span><span class="a num">${fmtMoney(x.total)}</span></li>`).join('')}
-      </ul>
-    </section>` : `<div class="card empty"><p>Sin ${kind === 'gasto' ? 'gastos' : 'ingresos'} en ${MONTHS[m - 1]}.${state.settings.ai ? ' Prueba a decirle al agente «me he gastado 2,40 en un café».' : ''}</p></div>`;
+  const [dFlow, dPat] = bubbleSizes([sum.balance, pat.neto]);
+  const flowSvg = (() => {
+    const d = dFlow; const c = d / 2;
+    const w1 = Math.max(10, Math.round(d * 0.11)); const w2 = Math.max(8, Math.round(d * 0.09));
+    const r1 = c - w1 / 2 - 1; const r2 = r1 - w1 / 2 - w2 / 2 - 3;
+    return `<svg width="${d}" height="${d}" viewBox="0 0 ${d} ${d}" role="img" aria-label="Ingresos (anillo exterior) y gastos (anillo interior) por categoría"><g transform="rotate(-90 ${c} ${c})">
+      ${ringSegs(sum.cats.ingreso, 'ingreso', c, r1, w1)}${ringSegs(sum.cats.gasto, 'gasto', c, r2, w2)}</g></svg>`;
+  })();
+  const patSvg = (() => {
+    const d = dPat; const c = d / 2; const w = Math.max(12, Math.round(d * 0.14));
+    return `<svg width="${d}" height="${d}" viewBox="0 0 ${d} ${d}" role="img" aria-label="Patrimonio por categoría"><g transform="rotate(-90 ${c} ${c})">${ringSegs(pat.cats, 'patrimonio', c, c - w / 2 - 1, w)}</g></svg>`;
+  })();
+  const neg = (v) => (v < 0 ? 'neg' : '');
+
+  const tabs = [['gasto', 'Gastos'], ['ingreso', 'Ingresos'], ['patrimonio', 'Patrimonio']];
+  let detail;
+  if (kind === 'patrimonio') {
+    detail = `
+      ${breakdown(pat.cats, 'patrimonio', pat.activos)}
+      <section class="stack">
+        <div class="row-between">
+          <h2 class="section-title">Activos y deudas</h2>
+          <button type="button" class="link-btn" data-act="new-asset">+ Añadir</button>
+        </div>
+        ${pat.list.length ? `<div class="card list-card">${[...pat.list].sort((a, b) => (a.kind === 'deuda') - (b.kind === 'deuda') || b.value - a.value).map(assetRow).join('')}</div>`
+          : '<p class="hint">Añade tus cuentas, inversiones, casa o deudas con su valor de hoy. Actualízalos cuando cambien; el círculo crece con tu patrimonio neto.</p>'}
+      </section>`;
+  } else {
+    const list = sum.list.filter((m) => m.kind === kind);
+    const total = kind === 'gasto' ? sum.gastos : sum.ingresos;
+    detail = `
+      ${breakdown(sum.cats[kind], kind, total)}
+      <section class="stack">
+        <div class="row-between">
+          <h2 class="section-title">${kind === 'gasto' ? 'Gastos' : 'Ingresos'} · ${esc(rg.label.toLowerCase())}</h2>
+          <button type="button" class="link-btn" data-act="new-money" data-kind="${kind}">+ Apuntar</button>
+        </div>
+        ${list.length ? `<div class="card list-card">${list.slice(0, 100).map(moneyRow).join('')}</div>`
+          : `<p class="hint">Nada apuntado en este periodo.${state.settings.ai ? ' Prueba a decirle al agente «me he gastado 2,40 en un café».' : ''}</p>`}
+      </section>`;
+  }
+
   return `
   <main class="screen">
     <header class="head">
       <div>
-        <div class="kicker">${capitalize(MONTHS[m - 1])} ${y}</div>
+        <div class="kicker">Ingresos, gastos y patrimonio</div>
         <h1>Finanzas</h1>
       </div>
       <div class="head-actions">
-        <button type="button" class="icon-btn" data-act="fin-month" data-delta="-1" aria-label="Mes anterior">${icons.left}</button>
-        <button type="button" class="icon-btn" data-act="fin-month" data-delta="1" aria-label="Mes siguiente" ${ym >= today.slice(0, 7) ? 'disabled' : ''}>${icons.right}</button>
+        <button type="button" class="btn sm" data-act="edit-cats">Categorías</button>
       </div>
     </header>
-    <section class="card fin-sum">
-      <div><div class="k">Ingresos</div><div class="v num">${fmtMoney(sum.ingresos)}</div></div>
-      <div><div class="k">Gastos</div><div class="v num">${fmtMoney(sum.gastos)}</div></div>
-      <div><div class="k">Balance</div><div class="v num" style="color:${sum.balance >= 0 ? 'var(--amber)' : '#FF8A75'}">${sum.balance > 0 ? '+' : ''}${fmtMoney(sum.balance)}</div></div>
-    </section>
-    <div class="seg" role="group" aria-label="Qué mostrar">
-      <button type="button" data-act="fin-kind" data-kind="gasto" aria-pressed="${kind === 'gasto'}">Gastos</button>
-      <button type="button" data-act="fin-kind" data-kind="ingreso" aria-pressed="${kind === 'ingreso'}">Ingresos</button>
-    </div>
-    ${chart}
-    <section class="stack">
-      <div class="row-between">
-        <h2 class="section-title">Movimientos</h2>
-        <button type="button" class="link-btn" data-act="new-money">+ Apuntar</button>
+
+    <div class="row-between fin-period">
+      <div class="seg" role="group" aria-label="Periodo">
+        ${[['mes', 'Mes'], ['año', 'Año'], ['total', 'Total']].map(([v, l]) => `<button type="button" data-act="fin-period" data-p="${v}" aria-pressed="${ui.finPeriod === v}">${l}</button>`).join('')}
       </div>
-      ${sum.list.length ? `<div class="card list-card">${sum.list.map(moneyRow).join('')}</div>` : '<p class="hint">Nada apuntado este mes.</p>'}
+      ${rg.step ? `<div class="head-actions">
+        <button type="button" class="icon-btn sm" data-act="fin-step" data-delta="-1" aria-label="Periodo anterior">${icons.left}</button>
+        <button type="button" class="icon-btn sm" data-act="fin-step" data-delta="1" aria-label="Periodo siguiente" ${rg.next ? '' : 'disabled'}>${icons.right}</button>
+      </div>` : ''}
+    </div>
+
+    <section class="card fin-panel" aria-label="Panel de finanzas">
+      <div class="fin-label">${esc(rg.label)}</div>
+      <div class="bubbles">
+        <button type="button" class="bubble" data-act="fin-kind" data-kind="${kind === 'gasto' ? 'ingreso' : 'gasto'}">
+          <div class="bwrap" style="height:${Math.max(dFlow, dPat)}px">${flowSvg}</div>
+          <div class="bk">Ingresos − gastos</div>
+          <div class="bv num ${neg(sum.balance)}">${sum.balance > 0 ? '+' : ''}${fmtMoney(sum.balance, null, true)}</div>
+          <div class="bs">+${fmtMoney(sum.ingresos, null, true)} · −${fmtMoney(sum.gastos, null, true)}</div>
+        </button>
+        <button type="button" class="bubble" data-act="fin-kind" data-kind="patrimonio">
+          <div class="bwrap" style="height:${Math.max(dFlow, dPat)}px">${patSvg}</div>
+          <div class="bk">Patrimonio neto</div>
+          <div class="bv num ${neg(pat.neto)}">${fmtMoney(pat.neto, null, true)}</div>
+          <div class="bs">${pat.deudas ? `Deudas −${fmtMoney(pat.deudas, null, true)}` : 'Hoy'}</div>
+        </button>
+      </div>
+      <p class="hint" style="text-align:center">Anillo exterior: ingresos · interior: gastos. Cada círculo crece con su valor neto.</p>
     </section>
+
+    <div class="seg" role="group" aria-label="Detalle">
+      ${tabs.map(([v, l]) => `<button type="button" data-act="fin-kind" data-kind="${v}" aria-pressed="${kind === v}">${l}</button>`).join('')}
+    </div>
+    ${detail}
   </main>
   ${nav('finanzas')}`;
+}
+
+function sheetAsset({ id }) {
+  const a = id ? (state.assets || []).find((x) => x.id === id) : null;
+  const kind = a?.kind || 'activo';
+  return `
+  <h2 id="sheet-title">${a ? 'Editar' : 'Añadir al patrimonio'}</h2>
+  <form data-form="asset" data-id="${a?.id || ''}">
+    <div class="seg" role="group" aria-label="Tipo">
+      <button type="button" data-act="kind" data-kind="activo" aria-pressed="${kind === 'activo'}">Activo</button>
+      <button type="button" data-act="kind" data-kind="deuda" aria-pressed="${kind === 'deuda'}">Deuda</button>
+    </div>
+    <input type="hidden" name="kind" value="${kind}">
+    <div class="field">
+      <label for="as-name">Nombre</label>
+      <input id="as-name" name="aname" class="input" required maxlength="60" value="${esc(a?.name || '')}" placeholder="Cuenta del banco" autocomplete="off">
+    </div>
+    <div class="field">
+      <label for="as-value">Valor actual (€)</label>
+      <input id="as-value" name="value" class="input num" required inputmode="decimal" autocomplete="off" placeholder="12.000" value="${a ? (a.value / 100).toFixed(2).replace('.', ',') : ''}">
+    </div>
+    <div class="field" data-only="activo" ${kind === 'activo' ? '' : 'hidden'}>
+      <div class="label">Categoría</div>
+      ${catSelect('as-cat', 'patrimonio', a?.kind === 'activo' ? a.category : null)}
+    </div>
+    <p class="hint" data-only="deuda" ${kind === 'deuda' ? '' : 'hidden'}>Lo que queda por pagar (hipoteca, préstamo, tarjeta). Resta del patrimonio neto.</p>
+    <div class="actions">
+      <button type="submit" class="btn primary block">${a ? 'Guardar' : 'Añadir'}</button>
+      ${a ? `<button type="button" class="btn danger block" data-act="delete-asset" data-id="${a.id}">${ui.confirmWipe === a.id ? 'Toca otra vez para eliminar' : 'Eliminar'}</button>` : ''}
+    </div>
+  </form>`;
+}
+
+function catRow(c, i) {
+  const other = c.name === OTHER;
+  return `
+    <div class="cat-row" data-cat-row>
+      <button type="button" class="cat-sw" data-act="cat-color" aria-label="Cambiar color de ${esc(c.name)}" style="background:${c.color}"></button>
+      <input type="hidden" data-cat-color value="${c.color}">
+      <input class="input" data-cat-name data-old="${esc(c.old ?? c.name)}" value="${esc(c.name)}" maxlength="30" aria-label="Nombre de la categoría ${i + 1}" ${other ? 'readonly' : ''} placeholder="Nueva categoría">
+      ${other ? '<span class="cat-fixed small muted">fija</span>' : `<button type="button" class="icon-btn sm" data-act="cat-del" aria-label="Quitar ${esc(c.name)}">${icons.close}</button>`}
+    </div>`;
+}
+
+function sheetCats() {
+  const kind = ui.catKind;
+  const cats = categories(state, kind);
+  const names = { gasto: 'Gastos', ingreso: 'Ingresos', patrimonio: 'Patrimonio' };
+  return `
+  <h2 id="sheet-title">Categorías</h2>
+  <div class="seg" role="group" aria-label="Tipo de categoría">
+    ${Object.entries(names).map(([k, l]) => `<button type="button" data-act="cat-kind" data-kind="${k}" aria-pressed="${kind === k}">${l}</button>`).join('')}
+  </div>
+  <form data-form="cats" data-kind="${kind}">
+    <div class="cat-list" data-cat-list>${cats.map(catRow).join('')}</div>
+    <button type="button" class="link-btn" data-act="cat-add">+ Añadir categoría</button>
+    <p class="hint">Toca el color para cambiarlo. Renombrar mueve sus apuntes a la categoría nueva; quitar una pasa sus apuntes a «${OTHER}».</p>
+    <div class="actions"><button type="submit" class="btn primary block">Guardar</button></div>
+  </form>`;
 }
 
 // ——— Bienvenida ———
@@ -820,9 +964,22 @@ function finishOnboarding(reminder) {
 }
 
 // ——— Hojas: crear y editar ———
-function projectOptions(selected, label = 'Sin proyecto') {
+const dotIcon = (color) => `<span class="sw" style="background:${color}"></span>`;
+
+function projectSelect(id, selected, label = 'Sin proyecto', title = 'Proyecto') {
   const ps = (state.projects || []).filter((p) => !p.archived || p.id === selected);
-  return `<option value="">${label}</option>${ps.map((p) => `<option value="${p.id}" ${p.id === selected ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}`;
+  const options = [{ value: '', label }, ...ps.map((p) => ({ value: p.id, label: p.name, icon: dotIcon(paletteOf(goalById(p.goalId)).steps[4]) }))];
+  return cselect({ id, name: 'project', value: selected || '', options, label: title });
+}
+
+function goalSelect(id, selected) {
+  const options = [{ value: '', label: 'Sin objetivo' }, ...state.goals.map((g) => ({ value: g.id, label: g.name, icon: dotIcon(paletteOf(g).steps[4]) }))];
+  return cselect({ id, name: 'goal', value: selected || '', options, label: 'Objetivo' });
+}
+
+function catSelect(id, kind, selected) {
+  const options = categories(state, kind).map((c) => ({ value: c.name, label: c.name, icon: dotIcon(c.color) }));
+  return cselect({ id, name: `cat_${kind}`, value: selected || options[0].value, options, label: 'Categoría' });
 }
 
 function sheetItem({ id, goalId, projectId }) {
@@ -832,7 +989,6 @@ function sheetItem({ id, goalId, projectId }) {
   const days = it ? daysOn(it, today) : [0, 1, 2, 3, 4, 5, 6];
   const qty = !!it?.target;
   const g = it ? it.goalId : goalId || null;
-  const goals = state.goals.map((x) => `<option value="${x.id}" ${x.id === g ? 'selected' : ''}>${esc(x.name)}</option>`).join('');
   return `
   <h2 id="sheet-title">${it ? `Editar ${kind === 'habit' ? 'hábito' : 'evento'}` : 'Añadir'}</h2>
   <form data-form="item" data-id="${it?.id || ''}">
@@ -871,12 +1027,12 @@ function sheetItem({ id, goalId, projectId }) {
     </div>
     ${(state.projects || []).length ? `
     <div class="field">
-      <label for="f-project">Proyecto</label>
-      <select id="f-project" name="project" class="input">${projectOptions(pid, 'Ninguno: es de mi vida personal')}</select>
+      <div class="label">Proyecto</div>
+      ${projectSelect('f-project', pid, 'Ninguno: es de mi vida personal')}
     </div>` : ''}
     <div class="field">
-      <label for="f-goal">Objetivo</label>
-      <select id="f-goal" name="goal" class="input"><option value="">Sin objetivo</option>${goals}</select>
+      <div class="label">Objetivo</div>
+      ${goalSelect('f-goal', g)}
       ${(state.projects || []).length ? '<p class="hint">Si eliges un proyecto, la tarea va al objetivo del proyecto.</p>' : ''}
     </div>
     <div class="actions">
@@ -926,7 +1082,6 @@ function sheetGoal({ id }) {
 function sheetProject({ id, goalId }) {
   const p = id ? projectById(id) : null;
   const g = p ? p.goalId : goalId || null;
-  const goals = state.goals.map((x) => `<option value="${x.id}" ${x.id === g ? 'selected' : ''}>${esc(x.name)}</option>`).join('');
   const link = (k, label, ph) => `
     <div class="field"><label for="p-${k}">${label}</label>
       <input id="p-${k}" name="${k}" class="input" type="url" inputmode="url" value="${esc(p?.links?.[k] || '')}" placeholder="${ph}" autocomplete="off"></div>`;
@@ -938,8 +1093,8 @@ function sheetProject({ id, goalId }) {
       <input id="p-name" name="name" class="input" required maxlength="60" value="${esc(p?.name || '')}" placeholder="Mi SaaS" autocomplete="off">
     </div>
     <div class="field">
-      <label for="p-goal">Objetivo</label>
-      <select id="p-goal" name="goal" class="input"><option value="">Sin objetivo</option>${goals}</select>
+      <div class="label">Objetivo</div>
+      ${goalSelect('p-goal', g)}
     </div>
     <details class="field" ${p && Object.values(p.links || {}).some(Boolean) ? 'open' : ''}>
       <summary class="label">Enlaces (opcional)</summary>
@@ -987,21 +1142,21 @@ function sheetWin({ day, projectId }) {
     </div>
     ${(state.projects || []).length ? `
     <div class="field">
-      <label for="w-project">Proyecto</label>
-      <select id="w-project" name="project" class="input">${projectOptions(projectId || null, 'Ninguno')}</select>
+      <div class="label">Proyecto</div>
+      ${projectSelect('w-project', projectId || null, 'Ninguno')}
     </div>` : ''}
     <p class="hint">Un logro no cambia el color del día: el mapa lo marca con un punto. Los agentes también pueden apuntarlos.</p>
     <div class="actions"><button type="submit" class="btn primary block">Apuntar</button></div>
   </form>`;
 }
 
-function sheetMoney({ id }) {
+function sheetMoney({ id, kind: k0 }) {
   const m = id ? (state.money || []).find((x) => x.id === id) : null;
-  const kind = m?.kind || ui.finKind || 'gasto';
-  const catSelect = (k) => `
+  const kind = m?.kind || k0 || (ui.finKind === 'ingreso' ? 'ingreso' : 'gasto');
+  const catField = (k) => `
     <div class="field" data-only="${k}" ${kind === k ? '' : 'hidden'}>
-      <label for="mo-cat-${k}">Categoría</label>
-      <select id="mo-cat-${k}" name="cat_${k}" class="input">${CATEGORIES[k].map((c) => `<option ${(m?.kind === k ? m.category : '') === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>
+      <div class="label">Categoría</div>
+      ${catSelect(`mo-cat-${k}`, k, m?.kind === k ? m.category : null)}
     </div>`;
   return `
   <h2 id="sheet-title">${m ? 'Editar movimiento' : 'Apuntar'}</h2>
@@ -1017,15 +1172,15 @@ function sheetMoney({ id }) {
       <div class="field"><label for="mo-date">Fecha</label>
         <input id="mo-date" name="date" type="date" class="input" max="${today}" value="${esc(m?.date || today)}"></div>
     </div>
-    ${catSelect('gasto')}${catSelect('ingreso')}
+    ${catField('gasto')}${catField('ingreso')}
     <div class="field">
       <label for="mo-note">Concepto (opcional)</label>
       <input id="mo-note" name="note" class="input" maxlength="80" value="${esc(m?.note || '')}" placeholder="Café" autocomplete="off">
     </div>
     ${(state.projects || []).length ? `
     <div class="field">
-      <label for="mo-project">Proyecto</label>
-      <select id="mo-project" name="project" class="input">${projectOptions(m?.projectId || null, 'Ninguno')}</select>
+      <div class="label">Proyecto</div>
+      ${projectSelect('mo-project', m?.projectId || null, 'Ninguno')}
       <p class="hint">Un ingreso enlazado a un proyecto cuenta como logro suyo.</p>
     </div>` : ''}
     <div class="actions">
@@ -1057,11 +1212,8 @@ function sheetSettings() {
   <h2 id="sheet-title">Ajustes</h2>
   <form data-form="settings">
     <div>
-      <div class="setting"><label for="s-theme">Tema</label>
-        <select id="s-theme" name="theme" class="input">
-          <option value="dark" ${s.theme !== 'light' ? 'selected' : ''}>Oscuro</option>
-          <option value="light" ${s.theme === 'light' ? 'selected' : ''}>Claro</option>
-        </select></div>
+      <div class="setting"><label for="s-theme">Tema claro</label>
+        <input id="s-theme" name="light" type="checkbox" role="switch" class="switch" ${s.theme === 'light' ? 'checked' : ''}></div>
       <div class="setting"><label for="s-rem">Recordatorio diario</label>
         <input id="s-rem" name="reminder" type="time" class="input" value="${esc(s.reminder || '')}"></div>
       <div class="setting"><label for="s-close">Aviso de cierre del día</label>
@@ -1153,7 +1305,7 @@ function sheetRestore(sh) {
 function renderSheet() {
   const s = ui.sheet;
   if (!s) { sheetRoot.innerHTML = ''; return; }
-  const body = { item: sheetItem, goal: sheetGoal, project: sheetProject, milestone: sheetMilestone, win: sheetWin, money: sheetMoney, qty: sheetQty, settings: sheetSettings, restore: sheetRestore, 'ai-models': sheetModels, 'ai-prov': sheetProviders, 'ai-history': sheetHistory, 'ai-memory': sheetMemory }[s.type](s);
+  const body = { item: sheetItem, goal: sheetGoal, project: sheetProject, milestone: sheetMilestone, win: sheetWin, money: sheetMoney, asset: sheetAsset, cats: sheetCats, qty: sheetQty, settings: sheetSettings, restore: sheetRestore, 'ai-models': sheetModels, 'ai-prov': sheetProviders, 'ai-history': sheetHistory, 'ai-memory': sheetMemory }[s.type](s);
   const wasOpen = !!sheetRoot.firstElementChild;
   // Al repintar una hoja abierta se conserva dónde estaba el scroll.
   const prev = wasOpen && sheetRoot.querySelector('.sheet');
@@ -2367,7 +2519,7 @@ const actions = {
   },
   'new-win': (el) => openSheet({ type: 'win', day: el.dataset.day || today, projectId: el.dataset.project || null }),
   'delete-win': (el) => { commit(deleteWin(state, el.dataset.id)); toast('Logro borrado.'); },
-  'new-money': () => openSheet({ type: 'money' }),
+  'new-money': (el) => openSheet({ type: 'money', kind: el.dataset.kind || null }),
   'edit-money': (el) => openSheet({ type: 'money', id: el.dataset.id }),
   'delete-money': (el) => {
     const id = el.dataset.id;
@@ -2375,8 +2527,41 @@ const actions = {
     commit(deleteMoney(state, id));
     closeSheet();
   },
-  'fin-month': (el) => { ui.finMonth = addMonths(ui.finMonth, Number(el.dataset.delta)); render(); },
+  'fin-period': (el) => { ui.finPeriod = el.dataset.p; render(); },
+  'fin-step': (el) => {
+    const d = Number(el.dataset.delta);
+    if (ui.finPeriod === 'año') ui.finYear += d;
+    else ui.finMonth = addMonths(ui.finMonth, d);
+    render();
+  },
   'fin-kind': (el) => { ui.finKind = el.dataset.kind; render(); },
+  'new-asset': () => openSheet({ type: 'asset' }),
+  'edit-asset': (el) => openSheet({ type: 'asset', id: el.dataset.id }),
+  'delete-asset': (el) => {
+    const id = el.dataset.id;
+    if (ui.confirmWipe !== id) { ui.confirmWipe = id; renderSheet(); return; }
+    commit(deleteAsset(state, id));
+    closeSheet();
+  },
+  'edit-cats': () => { ui.catKind = ui.finKind; openSheet({ type: 'cats' }); },
+  'cat-kind': (el) => { ui.catKind = el.dataset.kind; renderSheet(); },
+  'cat-color': (el) => {
+    const row = el.closest('[data-cat-row]');
+    const input = row.querySelector('[data-cat-color]');
+    const next = CAT_COLORS[(CAT_COLORS.indexOf(input.value) + 1) % CAT_COLORS.length];
+    input.value = next;
+    el.style.background = next;
+  },
+  'cat-del': (el) => el.closest('[data-cat-row]').remove(),
+  'cat-add': (el) => {
+    const list = el.closest('form').querySelector('[data-cat-list]');
+    const n = list.querySelectorAll('[data-cat-row]').length;
+    if (n > CAT_MAX) { toast(`Como mucho ${CAT_MAX} categorías.`); return; }
+    const used = [...list.querySelectorAll('[data-cat-color]')].map((i) => i.value);
+    const color = CAT_COLORS.find((c) => !used.includes(c)) || CAT_COLORS[n % CAT_COLORS.length];
+    list.querySelector('[data-cat-row]:last-child').insertAdjacentHTML('beforebegin', catRow({ name: '', color, old: '' }, n));
+    list.querySelectorAll('[data-cat-name]')[n - 1].focus();
+  },
   week: (el) => { ui.week = addDays(ui.week || mondayOf(today), 7 * Number(el.dataset.delta)); render(); },
   'md-week': () => {
     const monday = ui.week || mondayOf(today);
@@ -2557,9 +2742,37 @@ const forms = {
       projectId: f.elements.project?.value || null,
     }));
     ui.finMonth = monthOf(date);
+    ui.finYear = Number(date.slice(0, 4));
     ui.finKind = kind;
     closeSheet();
     toast(old ? 'Guardado.' : `${kind === 'gasto' ? 'Gasto' : 'Ingreso'} apuntado: ${fmtMoney(amount, kind)}.`);
+  },
+  asset: (f) => {
+    const id = f.dataset.id;
+    const old = (state.assets || []).find((a) => a.id === id);
+    const name = f.elements.aname.value.trim();
+    if (!name) { f.elements.aname.focus(); return; }
+    const raw = f.elements.value.value.trim();
+    const value = /^0+([,.]0*)?$/.test(raw) ? 0 : parseAmount(raw);
+    if (value === null) { f.elements.value.focus(); toast('Escribe el valor, por ejemplo 12.000.'); return; }
+    const kind = f.elements.kind.value;
+    commit(upsertAsset(state, {
+      ...(old || { id: uid() }), name, kind, value, updated: today,
+      category: kind === 'deuda' ? 'Deudas' : f.elements.cat_patrimonio.value,
+    }));
+    ui.finKind = 'patrimonio';
+    closeSheet();
+    toast(old ? 'Guardado.' : 'Añadido al patrimonio.');
+  },
+  cats: (f) => {
+    const rows = [...f.querySelectorAll('[data-cat-row]')].map((r) => ({
+      name: r.querySelector('[data-cat-name]').value,
+      old: r.querySelector('[data-cat-name]').dataset.old || null,
+      color: r.querySelector('[data-cat-color]').value,
+    }));
+    commit(setCategories(state, f.dataset.kind, rows));
+    renderSheet();
+    toast('Categorías guardadas.');
   },
   qty: (f) => {
     const { id, day } = f.dataset;
@@ -2594,7 +2807,7 @@ const forms = {
     const reminder = f.elements.reminder.value || null;
     const closeReminder = f.elements.closeReminder.value || null;
     if (reminder || closeReminder) await reminders.askPermission();
-    commit({ ...state, settings: { ...state.settings, theme: f.elements.theme.value, reminder, closeReminder } });
+    commit({ ...state, settings: { ...state.settings, theme: f.elements.light.checked ? 'light' : 'dark', reminder, closeReminder } });
     closeSheet();
     toast('Ajustes guardados.');
   },
@@ -2613,6 +2826,13 @@ document.addEventListener('submit', (e) => {
   if (!f) return;
   e.preventDefault();
   forms[f.dataset.form]?.(f);
+});
+
+document.addEventListener('change', (e) => {
+  // El interruptor del tema se aplica al momento.
+  if (e.target.id === 's-theme') {
+    commit({ ...state, settings: { ...state.settings, theme: e.target.checked ? 'light' : 'dark' } });
+  }
 });
 
 document.addEventListener('change', async (e) => {
