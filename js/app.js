@@ -15,7 +15,7 @@ import { makeBackup, backupFileName, readBackup, summarize, isEmpty } from './ba
 import { PROVIDERS, providerName, detectProvider, maskKey, loadAi, saveAi, clearAi, currentPick, preferredModel, addUsage, usageSummary } from './ai-keys.js';
 import { listModels, isFree } from './ai-providers.js';
 import { MAX_SECONDS, canRecord, pickTranscriber, voiceAvailable, startRecording, transcribeBlob, startDictation } from './ai-voice.js';
-import { runAgent, apply as applyAi } from './ai-agent.js';
+import { runAgent, apply as applyAi, diffPatch, applyPatch, CONFIRM_MODES } from './ai-agent.js';
 import { providerIcons } from './provider-icons.js';
 
 // ——— Estado ———
@@ -689,7 +689,7 @@ function sheetSettings() {
     ${ui.installEvent ? '<button type="button" class="btn block" data-act="install">Instalar Entropía</button>' : ''}
     ${iosHint ? '<p class="hint">Para instalarla en iPhone: botón Compartir y luego «Añadir a pantalla de inicio».</p>' : ''}
     <button type="button" class="btn danger block" data-act="wipe">${ui.confirmWipe === 'all' ? 'Toca otra vez para borrar todo' : 'Borrar todos los datos'}</button>
-    <p class="hint" style="text-align:center">Entropía 0.6 · datos locales</p>
+    <p class="hint" style="text-align:center">Entropía 0.6.1 · datos locales</p>
   </div>`;
 }
 
@@ -820,6 +820,9 @@ function aiSection() {
   <div class="stack" style="margin-top:24px">
     <h3 class="section-title">Inteligencia artificial</h3>
     ${toggle}
+    <div class="setting"><label for="s-ai-confirm">Pedir confirmación para</label>
+      <select id="s-ai-confirm" class="input" data-ai-confirm>${Object.entries(CONFIRM_MODES).map(([v, t]) => `<option value="${v}" ${(state.settings.aiConfirm || 'importantes') === v ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select></div>
+    <p class="hint">Con «Solo los cambios importantes», el tema, los recordatorios, marcar tareas y la nota del día se aplican al momento; crear, editar, pausar, borrar y las vacaciones esperan a que pulses Aplicar. Lo aplicado se puede deshacer desde el chat.</p>
     <form data-form="ai-key" class="stack" autocomplete="off">
       <label for="k-key" class="label-sm">Añadir clave API</label>
       <div class="key-input">
@@ -984,7 +987,8 @@ function md(text) {
 
 function proposalCard(m, p) {
   const status = {
-    applied: `<div class="pstatus ok">${icons.check} Aplicado</div>`,
+    applied: `<div class="pstatus ok">${icons.check} Aplicado${p.patch ? ` <button type="button" class="link-btn" data-act="ai-undo" data-m="${m.id}" data-p="${p.id}">Deshacer</button>` : ''}</div>`,
+    undone: '<div class="pstatus">Deshecho</div>',
     dismissed: '<div class="pstatus">Descartado</div>',
     failed: `<div class="pstatus bad">No se pudo aplicar: ${esc(p.error || '')}</div>`,
   }[p.status] || `
@@ -1219,7 +1223,10 @@ function afterIaRender(focused, y) {
 
 function growInput(el) {
   el.style.height = 'auto';
-  el.style.height = `${Math.min(el.scrollHeight, 160)}px`;
+  const border = el.offsetHeight - el.clientHeight;
+  const h = el.scrollHeight + border;
+  el.style.height = `${Math.min(h, 160)}px`;
+  el.style.overflowY = h > 160 ? 'auto' : 'hidden';
 }
 
 async function sendAi(raw, retry = false) {
@@ -1236,7 +1243,11 @@ async function sendAi(raw, retry = false) {
   const controller = new AbortController();
   ui.aiAbort = controller;
   try {
-    const out = await runAgent({ provider: k.provider, key: k.key, model: pick.model, state, today, chat: ai.chat, signal: controller.signal });
+    const out = await runAgent({
+      provider: k.provider, key: k.key, model: pick.model, state: () => state, today, chat: ai.chat, signal: controller.signal,
+      mode: state.settings.aiConfirm || 'importantes',
+      applyNow: (p) => { const ok = applyProposal(p, true); return ok ? { ok } : { error: p.error }; },
+    });
     ai = addUsage(ai, { provider: k.provider, model: pick.model, ...out.usage });
     if (controller.signal.aborted) return;
     ai.chat.push({
@@ -1275,6 +1286,7 @@ function applyProposal(p, quiet = false) {
     return false;
   }
   p.status = 'applied';
+  p.patch = diffPatch(state, r.state);
   saveAi(ai);
   if (r.reminders) reminders.askPermission();
   if (r.day) markWithCelebration(r.day, () => r.state);
@@ -1336,6 +1348,16 @@ const aiActions = {
     renderSheet();
   },
   'ai-apply': (el) => applyProposal(findProposal(el.dataset.m, el.dataset.p)),
+  'ai-undo': (el) => {
+    const p = findProposal(el.dataset.m, el.dataset.p);
+    if (!p || p.status !== 'applied' || !p.patch) return;
+    const patch = p.patch;
+    p.status = 'undone';
+    delete p.patch;
+    saveAi(ai);
+    commit(applyPatch(state, patch));
+    toast('Deshecho.');
+  },
   'ai-dismiss': (el) => {
     const p = findProposal(el.dataset.m, el.dataset.p);
     if (!p || p.status !== 'pending') return;
@@ -1360,6 +1382,10 @@ document.addEventListener('change', (e) => {
     e.target.dataset.manual = e.target.value ? '1' : '';
     const input = e.target.closest('form').querySelector('[data-key-input]');
     if (input) onKeyInput(input);
+  }
+  if (e.target.matches?.('[data-ai-confirm]')) {
+    commit({ ...state, settings: { ...state.settings, aiConfirm: e.target.value } });
+    toast('Guardado.');
   }
   if (e.target.matches?.('[data-ai-model]')) {
     const [keyId, ...rest] = e.target.value.split('::');

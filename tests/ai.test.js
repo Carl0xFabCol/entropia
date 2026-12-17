@@ -105,7 +105,7 @@ test('historial en texto, alternando y empezando por la persona', () => {
   ]);
   assert.deepEqual(h.map((m) => m.role), ['user', 'assistant']);
   assert.equal(h[0].text, 'a\n\nb');
-  assert.ok(h[1].text.includes('aplicada'));
+  assert.equal(h[1].text, 'vale');
 });
 
 test('el agente convierte las llamadas en propuestas (con un proveedor simulado)', async () => {
@@ -214,4 +214,51 @@ test('modelo de Google por defecto: Flash, no Flash-Lite ni Pro', () => {
   const ids = ['gemini-flash-lite-latest', 'gemini-3-pro-preview', 'gemini-3-flash-preview', 'gemini-2.5-flash-lite'].map((id) => ({ id }));
   assert.equal(preferredModel('google', ids), 'gemini-3-flash-preview');
   assert.equal(preferredModel('google', [...ids, { id: 'gemini-flash-latest' }]), 'gemini-flash-latest');
+});
+
+import { diffPatch, applyPatch, needsConfirm, systemPrompt } from '../js/ai-agent.js';
+
+test('deshacer: el parche solo revierte lo que tocó el cambio', () => {
+  let s = upsertItem(emptyState(), habit());
+  const r = apply(s, 'crear_habito', { nombre: 'Correr', dias: [0], objetivo: 'Salud' }, TODAY);
+  const patch = diffPatch(s, r.state);
+  // Después, la persona marca otra cosa: deshacer no lo pisa.
+  const later = apply(r.state, 'marcar_tarea', { id: 'h1', dia: 'hoy', valor: 1 }, TODAY).state;
+  const undone = applyPatch(later, patch);
+  assert.deepEqual(undone.items.map((i) => i.name), ['Leer']);
+  assert.equal(undone.goals.length, 0);
+  assert.equal(undone.logs[TODAY].h1, true);
+  // Ajustes y notas
+  const t = apply(s, 'cambiar_ajustes', { tema: 'claro' }, TODAY).state;
+  assert.equal(applyPatch(t, diffPatch(s, t)).settings.theme, s.settings.theme ?? null);
+  const n = apply({ ...s, notes: { [TODAY]: 'antes' } }, 'escribir_nota', { dia: 'hoy', texto: 'después' }, TODAY).state;
+  assert.equal(applyPatch(n, diffPatch({ ...s, notes: { [TODAY]: 'antes' } }, n)).notes[TODAY], 'antes');
+});
+
+test('modo de confirmación y cambios rápidos aplicados al momento', async () => {
+  assert.equal(needsConfirm('cambiar_ajustes', 'importantes'), false);
+  assert.equal(needsConfirm('crear_habito', 'importantes'), true);
+  assert.equal(needsConfirm('cambiar_ajustes', 'todo'), true);
+  assert.equal(needsConfirm('eliminar_tarea', 'nada'), false);
+  assert.match(systemPrompt(emptyState(), TODAY, 'importantes', [{ role: 'assistant', proposals: [{ title: 'Cambiar ajustes', lines: ['Tema claro'], status: 'applied' }] }]), /Cambiar ajustes \(Tema claro\): aplicado/);
+
+  let live = upsertItem(emptyState(), habit());
+  const replies = [
+    { choices: [{ message: { content: '', tool_calls: [
+      { id: 'a', type: 'function', function: { name: 'cambiar_ajustes', arguments: '{"tema":"claro"}' } },
+      { id: 'b', type: 'function', function: { name: 'crear_habito', arguments: '{"nombre":"Correr","dias":[0]}' } },
+    ] } }] },
+    { choices: [{ message: { content: 'Listo.' } }] },
+  ];
+  const sent = [];
+  globalThis.fetch = async (u, o) => { sent.push(JSON.parse(o.body)); return { ok: true, status: 200, json: async () => replies.shift() }; };
+  const out = await runAgent({
+    provider: 'openai', key: 'k', model: 'm', state: () => live, today: TODAY, chat: [{ role: 'user', text: 'claro y correr' }], mode: 'importantes',
+    applyNow: (p) => { const r = apply(live, p.tool, p.args, TODAY); live = r.state; p.status = 'applied'; return { ok: true }; },
+  });
+  assert.equal(live.settings.theme, 'light');
+  assert.deepEqual(out.proposals.map((p) => p.status), ['applied', 'pending']);
+  const tools = sent[1].messages.filter((m) => m.role === 'tool').map((m) => m.content);
+  assert.match(tools[0], /Aplicado ya/);
+  assert.match(tools[1], /Tarjeta mostrada/);
 });

@@ -395,7 +395,7 @@ nav.tabs.four .inner { grid-template-columns: repeat(4, minmax(0, 1fr)); }
   display: flex; gap: 8px; align-items: flex-end;
   background: linear-gradient(to bottom, transparent, var(--bg) 14px);
 }
-.composer textarea.input { height: auto; min-height: 48px; max-height: 160px; padding: 13px 14px; resize: none; line-height: 1.4; font: inherit; color: inherit; border-radius: 16px; }
+.composer textarea.input { height: 48px; min-height: 48px; max-height: 160px; padding: 13px 14px; resize: none; overflow-y: hidden; scrollbar-width: thin; line-height: 1.4; font: inherit; color: inherit; border-radius: 16px; }
 .composer .send { width: 48px; height: 48px; border-radius: 24px; border: 0; background: var(--amber); color: #0E0D0C; display: flex; align-items: center; justify-content: center; flex-shrink: 0; }
 .composer .send svg { width: 20px; height: 20px; }
 .sheet form.key-row { flex-direction: row; gap: 12px; }
@@ -419,3 +419,5 @@ nav.tabs.four .inner { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .usage-table td { padding: 6px 0; border-top: 1px solid var(--line); vertical-align: top; overflow-wrap: anywhere; }
 .usage-table td + td { padding-left: 10px; text-align: right; white-space: nowrap; color: var(--muted); }
 .usage-table .hint { font-size: 11px; }
+:root[data-theme='light'] .prop .link-btn { color: var(--amber-3); }
+.prop .pstatus .link-btn { padding: 4px 0; margin-left: 6px; }
