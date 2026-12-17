@@ -1,6 +1,6 @@
 {
   "name": "entropia",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "private": true,
   "description": "Entropía: tus días como casillas de color. PWA de hábitos y objetivos.",
   "type": "module",

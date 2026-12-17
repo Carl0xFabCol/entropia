@@ -162,18 +162,49 @@ export function buildContext(state, today, days = 30) {
   return lines.join('\n');
 }
 
-export function systemPrompt(state, today) {
+// ——— Confirmación ———
+/** Cambios pequeños y fáciles de deshacer: con el modo por defecto se aplican al momento. */
+export const QUICK = new Set(['cambiar_ajustes', 'marcar_tarea', 'escribir_nota']);
+export const CONFIRM_MODES = {
+  importantes: 'Solo los cambios importantes',
+  todo: 'Todos los cambios',
+  nada: 'Nunca (aplica todo al momento)',
+};
+export function needsConfirm(tool, mode = 'importantes') {
+  if (mode === 'nada') return false;
+  if (mode === 'todo') return true;
+  return !QUICK.has(tool);
+}
+
+const STATUS_TEXT = { pending: 'propuesto, esperando a que pulse Aplicar', applied: 'aplicado', dismissed: 'descartado por la persona', failed: 'no se pudo aplicar', undone: 'deshecho por la persona' };
+
+/** Lo que ya ha pasado con las herramientas en esta conversación, para que el modelo no se invente nada. */
+export function actionsLog(chat) {
+  const lines = [];
+  for (const m of chat) for (const p of m.proposals || []) lines.push(`- ${p.title}${p.lines?.length ? ` (${p.lines.join('; ')})` : ''}: ${STATUS_TEXT[p.status] || p.status}`);
+  return lines.slice(-20).join('\n');
+}
+
+export function systemPrompt(state, today, mode = 'importantes', chat = []) {
+  const confirmRule = mode === 'nada'
+    ? '- Los cambios se aplican en cuanto llamas a la herramienta. Di que ya está hecho; la persona puede deshacerlo con un botón.'
+    : mode === 'todo'
+      ? '- Cada herramienta muestra en este mismo chat, bajo tu mensaje, una tarjeta con los botones «Aplicar» y «Descartar». Di que lo has propuesto y que puede aplicarlo con el botón de la tarjeta.'
+      : '- Cambiar ajustes, marcar tareas y escribir la nota se aplican al momento (di que ya está hecho; se puede deshacer con un botón). El resto de herramientas muestran en este mismo chat, bajo tu mensaje, una tarjeta con «Aplicar» y «Descartar»: di que lo has propuesto.';
+  const log = actionsLog(chat);
   return `Eres el asistente de Entropía, una app de hábitos que pinta cada día como una casilla según cuánto se cumplió de lo programado (estilo calendario de contribuciones). Ayudas a la persona a crear y ajustar hábitos y eventos, a entender su progreso y a mantener la constancia sin culpa: un día sin nada programado es descanso, no fallo.
 
 Reglas:
 - Responde en español, breve, cálido y concreto. Sin sermones.
-- Para cambiar cualquier cosa usa las herramientas: cada una crea una propuesta que la persona confirma con un botón. No digas que ya está hecho; di que lo has propuesto.
+- Estás dentro de la app Entropía: este chat es parte de ella y la persona ve tus mensajes y las tarjetas de tus herramientas en la misma pantalla.
+- Para cambiar cualquier cosa LLAMA a la herramienta correspondiente, siempre, también si la persona repite una petición. Escribir el cambio como texto no hace nada: nunca escribas propuestas, corchetes ni JSON imitando una herramienta, y nunca digas que has propuesto o hecho algo sin haber llamado a la herramienta en este turno.
+${confirmRule}
 - Usa los id del contexto para referirte a tareas existentes. Si algo es ambiguo, pregunta antes de proponer.
 - Prefiere hábitos pequeños y concretos. No propongas más de 3 hábitos nuevos de golpe salvo que te lo pidan.
 - Solo se pueden marcar hoy y ayer; el pasado no se reescribe.
 - Para fechas fuera del contexto usa leer_dias.
 
-Datos actuales de la persona:
+${log ? `Cambios de herramientas en esta conversación (estado real, más reciente al final):\n${log}\n\n` : ''}Datos actuales de la persona:
 
 ${buildContext(state, today)}`;
 }
@@ -424,8 +455,9 @@ export function historyForModel(chat) {
   for (const m of chat) {
     if (m.role === 'user') out.push({ role: 'user', text: m.text });
     else if (m.role === 'assistant') {
-      const props = (m.proposals || []).map((p) => `[Propuesta «${p.title}»: ${({ pending: 'pendiente', applied: 'aplicada', dismissed: 'descartada', failed: 'falló' })[p.status] || p.status}]`);
-      const text = [m.text, ...props].filter(Boolean).join('\n');
+      // Las herramientas usadas van en el prompt de sistema, no aquí: si el modelo las viera
+      // como texto suyo, las imitaría por escrito en vez de llamar a la herramienta.
+      const text = m.text || ((m.proposals || []).length ? '(Usé herramientas; ver «Cambios de herramientas».)' : '');
       if (text) out.push({ role: 'assistant', text });
     }
   }
@@ -444,9 +476,10 @@ export function historyForModel(chat) {
  * Las de lectura se ejecutan; las que cambian algo se convierten en propuestas.
  * Devuelve { text, proposals: [{ id, tool, args, title, lines, status }] }.
  */
-export async function runAgent({ provider, key, model, state, today, chat, signal, maxSteps = 6 }) {
+export async function runAgent({ provider, key, model, state, today, chat, signal, maxSteps = 6, mode = 'todo', applyNow = null }) {
   const ad = adapters[provider];
-  const conv = ad.start(systemPrompt(state, today), historyForModel(chat));
+  const getState = typeof state === 'function' ? state : () => state;
+  const conv = ad.start(systemPrompt(getState(), today, applyNow ? mode : 'todo', chat), historyForModel(chat));
   const proposals = [];
   const texts = [];
   const usage = { input: 0, output: 0, cost: null, requests: 0 };
@@ -470,14 +503,67 @@ export async function runAgent({ provider, key, model, state, today, chat, signa
     if (res.text?.trim()) texts.push(res.text.trim());
     if (!res.calls.length) break;
     const results = res.calls.map((c) => {
-      if (c.name === 'leer_dias') return { ...c, result: readDays(state, c.args.desde, c.args.hasta, today) };
-      const d = describe(state, c.name, c.args, today);
+      const cur = getState();
+      if (c.name === 'leer_dias') return { ...c, result: readDays(cur, c.args.desde, c.args.hasta, today) };
+      const d = describe(cur, c.name, c.args, today);
       if (d.error) return { ...c, result: { error: d.error } };
-      proposals.push({ id: uid(), tool: c.name, args: c.args, title: d.title, lines: d.lines, status: 'pending' });
-      return { ...c, result: { ok: true, estado: 'Propuesta mostrada; la persona decidirá si la aplica.' } };
+      const p = { id: uid(), tool: c.name, args: c.args, title: d.title, lines: d.lines, status: 'pending' };
+      proposals.push(p);
+      if (applyNow && !needsConfirm(c.name, mode)) {
+        const r = applyNow(p);
+        if (r?.ok) return { ...c, result: { ok: true, estado: 'Aplicado ya. La persona tiene un botón para deshacerlo.' } };
+        return { ...c, result: { error: r?.error || 'No se pudo aplicar.' } };
+      }
+      return { ...c, result: { ok: true, estado: 'Tarjeta mostrada en el chat con «Aplicar» y «Descartar»; la persona decidirá.' } };
     });
     ad.addResults(conv, res.raw, results);
     if (step === maxSteps - 1) texts.push('(He parado aquí para no dar demasiadas vueltas.)');
   }
   return { text: texts.join('\n\n'), proposals, usage };
+}
+
+// ——— Deshacer ———
+// Un parche guarda solo lo que tocó un cambio (tareas, objetivos, vacaciones, ajustes,
+// marcas y notas concretas), para poder deshacerlo sin pisar lo que pasó después.
+const byId = (list) => new Map((list || []).map((x) => [x.id, x]));
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
+export function diffPatch(before, after) {
+  const patch = { items: {}, goals: {}, settings: {}, logs: {}, notes: {} };
+  for (const kind of ['items', 'goals']) {
+    const b = byId(before[kind]); const a = byId(after[kind]);
+    for (const id of new Set([...b.keys(), ...a.keys()])) if (!same(b.get(id), a.get(id))) patch[kind][id] = b.get(id) ?? null;
+  }
+  if (!same(before.breaks, after.breaks)) patch.breaks = before.breaks || [];
+  for (const k of new Set([...Object.keys(before.settings || {}), ...Object.keys(after.settings || {})])) {
+    if (!same(before.settings?.[k], after.settings?.[k])) patch.settings[k] = before.settings?.[k] ?? null;
+  }
+  for (const day of new Set([...Object.keys(before.logs || {}), ...Object.keys(after.logs || {})])) {
+    const b = before.logs?.[day] || {}; const a = after.logs?.[day] || {};
+    for (const id of new Set([...Object.keys(b), ...Object.keys(a)])) if (!same(b[id], a[id])) (patch.logs[day] ||= {})[id] = b[id] ?? null;
+  }
+  for (const day of new Set([...Object.keys(before.notes || {}), ...Object.keys(after.notes || {})])) {
+    if (before.notes?.[day] !== after.notes?.[day]) patch.notes[day] = before.notes?.[day] ?? null;
+  }
+  return patch;
+}
+
+export function applyPatch(state, patch) {
+  let next = { ...state };
+  for (const kind of ['items', 'goals']) {
+    const entries = Object.entries(patch[kind] || {});
+    if (!entries.length) continue;
+    const map = byId(next[kind]);
+    for (const [id, old] of entries) { if (old) map.set(id, old); else map.delete(id); }
+    next[kind] = [...map.values()];
+  }
+  if (patch.breaks) next.breaks = patch.breaks;
+  if (Object.keys(patch.settings || {}).length) next.settings = { ...next.settings, ...patch.settings };
+  for (const [day, ids] of Object.entries(patch.logs || {})) for (const [id, v] of Object.entries(ids)) next = setLog(next, day, id, v);
+  if (Object.keys(patch.notes || {}).length) {
+    const notes = { ...(next.notes || {}) };
+    for (const [day, v] of Object.entries(patch.notes)) { if (v) notes[day] = v; else delete notes[day]; }
+    next.notes = notes;
+  }
+  return next;
 }
