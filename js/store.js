@@ -9,6 +9,7 @@ export function emptyState() {
     goals: [],
     items: [],
     logs: {},
+    breaks: [],
     settings: { onboarded: false, reminder: null, closeReminder: null },
   };
 }
@@ -27,6 +28,7 @@ export function normalize(raw) {
     goals: Array.isArray(raw.goals) ? raw.goals : [],
     items: Array.isArray(raw.items) ? raw.items.map((it) => ({ pauses: [], end: null, target: null, unit: '', goalId: null, ...it })) : [],
     logs: raw.logs && typeof raw.logs === 'object' ? raw.logs : {},
+    breaks: Array.isArray(raw.breaks) ? raw.breaks.filter((b) => b && typeof b.from === 'string') : [],
     settings: { ...base.settings, ...(raw.settings || {}) },
   };
 }
@@ -108,21 +110,65 @@ export function removeItem(state, itemId, today = todayKey()) {
 
 const dayBefore = (key) => addDays(key, -1);
 
-export function togglePause(state, itemId, today = todayKey()) {
+const covers = (p, key) => key >= p.from && (!p.to || key <= p.to);
+
+/**
+ * Pausa o reanuda un hábito. `until` (opcional) es el último día de pausa: al pasar,
+ * el hábito vuelve solo. Reanudar cierra la pausa ayer; si empezó hoy, se anula.
+ */
+export function togglePause(state, itemId, today = todayKey(), until = null) {
   const item = state.items.find((i) => i.id === itemId);
   if (!item) return state;
   const pauses = [...(item.pauses || [])];
-  const open = pauses.findIndex((p) => !p.to);
-  if (open >= 0) {
-    // Reanudar: la pausa termina ayer; si empezó hoy, se anula.
-    if (pauses[open].from >= today) pauses.splice(open, 1);
-    else pauses[open] = { ...pauses[open], to: dayBefore(today) };
+  const cur = pauses.findIndex((p) => covers(p, today));
+  if (cur >= 0) {
+    if (pauses[cur].from >= today) pauses.splice(cur, 1);
+    else pauses[cur] = { ...pauses[cur], to: dayBefore(today) };
   } else {
-    pauses.push({ from: today, to: null });
+    pauses.push({ from: today, to: until && until >= today ? until : null });
   }
   return upsertItem(state, { ...item, pauses });
 }
 
-export function isPausedNow(item) {
-  return (item.pauses || []).some((p) => !p.to);
+export function isPausedNow(item, today = todayKey()) {
+  return (item.pauses || []).some((p) => covers(p, today));
+}
+
+/** Fin de la pausa actual de un hábito (null si no tiene fecha o no está en pausa). */
+export function pauseEnd(item, today = todayKey()) {
+  return (item.pauses || []).find((p) => covers(p, today))?.to || null;
+}
+
+// ——— Vacaciones: pausan todos los hábitos a la vez ———
+
+/** Vacaciones en curso o la próxima programada. */
+export function currentBreak(state, today = todayKey()) {
+  return (state.breaks || [])
+    .filter((b) => !b.to || b.to >= today)
+    .sort((a, b) => (a.from < b.from ? -1 : 1))[0] || null;
+}
+
+/**
+ * Programa vacaciones de `from` a `to` (incluido; null = sin fecha de vuelta).
+ * Pueden empezar ayer como pronto, para no reescribir días ya cerrados.
+ * Devuelve { state } o { error }.
+ */
+export function startBreak(state, from, to = null, today = todayKey()) {
+  if (!from || from < dayBefore(today)) return { error: 'Las vacaciones pueden empezar ayer como pronto.' };
+  if (to && to < from) return { error: 'La vuelta no puede ser antes de la salida.' };
+  const end = to || '9999-12-31';
+  const clash = (state.breaks || []).some((b) => b.from <= end && (!b.to || b.to >= from));
+  if (clash) return { error: 'Ya tienes vacaciones en esas fechas.' };
+  const breaks = [...(state.breaks || []), { id: uid(), from, to: to || null }];
+  return { state: { ...state, breaks } };
+}
+
+/** Termina las vacaciones hoy (vuelves hoy) o las anula si aún no han empezado. */
+export function endBreak(state, id, today = todayKey()) {
+  const breaks = (state.breaks || []).flatMap((b) => {
+    if (b.id !== id) return [b];
+    if (b.from >= today) return [];
+    return [{ ...b, to: dayBefore(today) }];
+  });
+  return { ...state, breaks };
 }

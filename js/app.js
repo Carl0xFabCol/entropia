@@ -7,7 +7,7 @@ import {
 } from './logic.js';
 import {
   load, save, clear, normalize, emptyState, uid, setLog, upsertGoal, deleteGoal, upsertItem,
-  removeItem, togglePause, isPausedNow,
+  removeItem, togglePause, isPausedNow, pauseEnd, currentBreak, startBreak, endBreak,
 } from './store.js';
 import { icons } from './icons.js';
 import * as reminders from './reminders.js';
@@ -67,11 +67,13 @@ function cellClass(st, key, extra = '') {
   if (st.kind === 'future') c += ' future';
   else if (st.kind === 'none') c += ' none';
   else if (st.kind === 'done') c += ` l${level(st.pct)}`;
+  if (st.brk && st.kind !== 'done') c += ' brk';
   if (key === today) c += ' today';
   return `${c} ${extra}`.trim();
 }
 
 function statusText(st) {
+  if (st.brk && (st.kind === 'rest' || st.kind === 'none')) return 'Vacaciones';
   if (st.kind === 'rest') return 'Descanso: nada programado';
   if (st.kind === 'none') return 'Por venir: nada programado';
   if (st.kind === 'future') return `Por venir: ${st.total} ${st.total === 1 ? 'tarea programada' : 'tareas programadas'}`;
@@ -132,7 +134,7 @@ function ring(st, celebrate) {
       </svg>
       <div class="center">
         <div class="pct num">${st.kind === 'rest' ? '—' : pctText(st.pct)}</div>
-        <div class="lbl">${st.kind === 'rest' ? 'descanso' : 'cumplido'}</div>
+        <div class="lbl">${st.kind === 'rest' ? (st.brk ? 'vacaciones' : 'descanso') : 'cumplido'}</div>
       </div>
     </div>`;
 }
@@ -164,6 +166,9 @@ function viewHoy() {
   if (!state.items.some((i) => !i.archived)) {
     tasks = `<div class="card empty"><p>Aún no tienes hábitos ni eventos. Empieza por uno pequeño.</p>
       <button type="button" class="btn primary" data-act="new-item">Crear el primero</button></div>`;
+  } else if (!st.items.length && st.brk) {
+    tasks = `<div class="card empty stack"><p>${esc(breakText(st.brk))} Tus hábitos descansan contigo; el mapa pinta estos días como vacaciones.</p>
+      ${isToday ? `<button type="button" class="btn" data-act="end-break" data-id="${st.brk.id}">He vuelto: terminar vacaciones</button>` : ''}</div>`;
   } else if (!st.items.length) {
     tasks = `<div class="card empty"><p>${isToday ? 'Hoy' : 'Ayer'} no había nada programado. Descansar también es parte del año.</p></div>`;
   } else {
@@ -289,6 +294,7 @@ function viewMapa() {
       <span>Más</span>
       <span class="cell gap"></span><span>Descanso</span>
       <span class="cell future gap"></span><span>Por venir</span>
+      <span class="cell brk gap"></span><span>Vacaciones</span>
     </div>
 
     <section class="card day-card" aria-live="polite">
@@ -310,7 +316,7 @@ function viewMapa() {
 function itemRow(it) {
   const tags = [];
   if (it.target) tags.push(`${it.target} ${esc(it.unit)}`);
-  if (isPausedNow(it)) tags.push('En pausa');
+  if (isPausedNow(it, today)) tags.push(pauseEnd(it, today) ? `En pausa hasta el ${esc(shortDate(pauseEnd(it, today)))}` : 'En pausa');
   if (it.kind === 'event' && it.date < today) {
     tags.push(progress(it, state.logs[it.date]?.[it.id]) >= 1 ? 'Hecho' : 'Pasado');
   }
@@ -559,8 +565,14 @@ function sheetItem({ id, goalId }) {
     </div>
     <div class="actions">
       <button type="submit" class="btn primary block">${it ? 'Guardar' : 'Crear'}</button>
-      ${it && kind === 'habit' ? `<button type="button" class="btn block" data-act="pause" data-id="${it.id}">${isPausedNow(it) ? 'Reanudar hábito' : 'Pausar hábito'}</button>
-        <p class="hint">Pausar lo saca del cálculo (viaje, enfermedad) sin borrar su historial.</p>` : ''}
+      ${it && kind === 'habit' ? (isPausedNow(it, today)
+        ? `<button type="button" class="btn block" data-act="pause" data-id="${it.id}">Reanudar hábito</button>
+           <p class="hint">${pauseEnd(it, today) ? `En pausa hasta el ${esc(shortDate(pauseEnd(it, today)))}; después vuelve solo.` : 'En pausa sin fecha de vuelta.'}</p>`
+        : `<div class="row pause-row">
+             <button type="button" class="btn" data-act="pause" data-id="${it.id}">Pausar hábito</button>
+             <div class="field"><label for="f-pause-until">Hasta (opcional)</label><input id="f-pause-until" type="date" class="input" min="${today}"></div>
+           </div>
+           <p class="hint">Pausar lo saca del cálculo (lesión, una temporada sin poder) sin borrar su historial. Para pausarlo todo, usa las vacaciones en Ajustes.</p>`) : ''}
       ${it ? `<button type="button" class="btn danger block" data-act="delete-item" data-id="${it.id}">${ui.confirmWipe === it.id ? 'Toca otra vez para eliminar' : 'Eliminar'}</button>` : ''}
     </div>
   </form>`;
@@ -630,6 +642,7 @@ function sheetSettings() {
     <p class="hint">${perm === 'unsupported' ? 'Este navegador no permite avisos.' : perm === 'denied' ? 'Los avisos están bloqueados en el navegador; actívalos en sus ajustes del sitio.' : 'Deja la hora vacía para desactivarlo. Los avisos llegan mientras la app sigue abierta o en segundo plano.'}</p>
     <button type="submit" class="btn primary block">Guardar ajustes</button>
   </form>
+  ${breakSection()}
   <div class="stack" style="margin-top:24px">
     <h3 class="section-title">Tus datos</h3>
     <p class="hint">Todo se guarda solo en este dispositivo. La copia es un archivo con todos tus objetivos, hábitos, días y ajustes: guárdala en la nube o envíatela, y restáurala en otro dispositivo para seguir donde lo dejaste.</p>
@@ -642,8 +655,29 @@ function sheetSettings() {
     ${ui.installEvent ? '<button type="button" class="btn block" data-act="install">Instalar Entropía</button>' : ''}
     ${iosHint ? '<p class="hint">Para instalarla en iPhone: botón Compartir y luego «Añadir a pantalla de inicio».</p>' : ''}
     <button type="button" class="btn danger block" data-act="wipe">${ui.confirmWipe === 'all' ? 'Toca otra vez para borrar todo' : 'Borrar todos los datos'}</button>
-    <p class="hint" style="text-align:center">Entropía 0.2 · datos locales</p>
+    <p class="hint" style="text-align:center">Entropía 0.3 · datos locales</p>
   </div>`;
+}
+
+function breakText(b) {
+  const vuelta = b.to ? ` hasta el ${shortDate(b.to)}` : ', sin fecha de vuelta';
+  return b.from > today ? `Vacaciones programadas del ${shortDate(b.from)}${b.to ? ` al ${shortDate(b.to)}` : ' en adelante'}.` : `Estás de vacaciones${vuelta}.`;
+}
+
+function breakSection() {
+  const b = currentBreak(state, today);
+  const body = b
+    ? `<p class="hint">${esc(breakText(b))} Tus hábitos no cuentan esos días: se pintan como vacaciones, no como fallo. Los eventos siguen contando.</p>
+       <button type="button" class="btn block" data-act="end-break" data-id="${b.id}">${b.from > today ? 'Cancelar vacaciones' : 'He vuelto: terminar vacaciones'}</button>`
+    : `<p class="hint">Pausa todos tus hábitos a la vez (viaje, enfermedad, un descanso). Esos días no cuentan como fallo.</p>
+       <form data-form="break" class="stack">
+         <div class="row">
+           <div class="field"><label for="b-from">Desde</label><input id="b-from" name="from" type="date" class="input" min="${addDays(today, -1)}" value="${today}" required></div>
+           <div class="field"><label for="b-to">Hasta (opcional)</label><input id="b-to" name="to" type="date" class="input" min="${addDays(today, -1)}"></div>
+         </div>
+         <button type="submit" class="btn block">Empezar vacaciones</button>
+       </form>`;
+  return `<div class="stack" style="margin-top:24px"><h3 class="section-title">Vacaciones</h3>${body}</div>`;
 }
 
 function lastBackupText() {
@@ -809,10 +843,19 @@ const actions = {
   },
   pause: (el) => {
     const it = state.items.find((i) => i.id === el.dataset.id);
-    const wasPaused = isPausedNow(it);
-    commit(togglePause(state, it.id, today));
-    toast(wasPaused ? 'Hábito reanudado.' : 'Hábito en pausa. Su historial se queda.');
+    const wasPaused = isPausedNow(it, today);
+    const until = el.closest('.sheet')?.querySelector('#f-pause-until')?.value || null;
+    commit(togglePause(state, it.id, today, until));
+    toast(wasPaused ? 'Hábito reanudado.' : until ? `En pausa hasta el ${shortDate(until)}. Luego vuelve solo.` : 'Hábito en pausa. Su historial se queda.');
     closeSheet();
+  },
+  'end-break': (el) => {
+    const b = (state.breaks || []).find((x) => x.id === el.dataset.id);
+    if (!b) return;
+    const upcoming = b.from > today;
+    commit(endBreak(state, b.id, today));
+    toast(upcoming ? 'Vacaciones canceladas.' : 'De vuelta. Tus hábitos cuentan desde hoy.');
+    if (ui.sheet) renderSheet();
   },
   'delete-item': (el) => {
     const id = el.dataset.id;
@@ -883,6 +926,15 @@ const actions = {
 };
 
 const forms = {
+  break: (f) => {
+    const from = f.elements.from.value;
+    const to = f.elements.to.value || null;
+    const res = startBreak(state, from, to, today);
+    if (res.error) { toast(res.error); return; }
+    commit(res.state);
+    renderSheet();
+    toast(from > today ? `Vacaciones programadas desde el ${shortDate(from)}.` : 'Disfruta. Tus hábitos descansan contigo.');
+  },
   'onb-goal': (f) => { ui.onb.goal = f.elements.goal.value; ui.onb.step = 2; render(); },
   'onb-habits': (f) => {
     ui.onb.custom = f.elements.custom.value;

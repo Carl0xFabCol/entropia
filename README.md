@@ -8,9 +8,9 @@ Tus días como casillas de color. Entropía muestra el progreso hacia tus objeti
 
 - **Hoy**: marca hábitos y eventos del día (o corrige ayer). Las tareas de cantidad tienen un botón **+**; mantén pulsada la tarea para escribir el número.
 - **Mapa**: el año entero en casillas, con filtro por objetivo (cada objetivo tiene su color), días al 100 %, media del año y mejor mes. Toca una casilla para ver el detalle.
-- **Objetivos**: objetivos con su mini mapa, y los hábitos y eventos que agrupan. Pausar un hábito lo saca del cálculo sin borrar su historial.
+- **Objetivos**: objetivos con su mini mapa, y los hábitos y eventos que agrupan. Pausar un hábito lo saca del cálculo sin borrar su historial; se puede poner fecha de vuelta y vuelve solo.
 - **Bienvenida** de menos de un minuto: objetivo, de 1 a 3 hábitos con plantillas y recordatorio.
-- **Ajustes**: tema oscuro o claro, recordatorio diario, aviso de cierre del día, copia de seguridad (guardar y restaurar, también desde la bienvenida en un dispositivo nuevo, con opción de deshacer), exportar CSV, borrar datos.
+- **Ajustes**: tema oscuro o claro, **vacaciones** (pausan todos los hábitos entre dos fechas, desde ayer como pronto; esos días se pintan rayados y no cuentan como fallo, los eventos sí cuentan), recordatorio diario, aviso de cierre del día, copia de seguridad (guardar y restaurar, también desde la bienvenida en un dispositivo nuevo, con opción de deshacer), exportar CSV, borrar datos.
 - Funciona **sin conexión** y se **instala** como app (PWA).
 
 ### Reglas del color

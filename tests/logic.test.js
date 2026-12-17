@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { addDays, weekday, range } from '../js/dates.js';
-import { dayStats, level, canEdit, isScheduled, yearStats, progress, toCSV } from '../js/logic.js';
-import { emptyState, setLog, upsertItem, removeItem, togglePause, normalize } from '../js/store.js';
+import { dayStats, level, canEdit, isScheduled, yearStats, progress, toCSV, daySummary } from '../js/logic.js';
+import { emptyState, setLog, upsertItem, removeItem, togglePause, normalize, isPausedNow, pauseEnd, startBreak, endBreak, currentBreak } from '../js/store.js';
 
 const TODAY = '2026-12-17'; // jueves
 const habit = (o = {}) => ({ id: 'h1', kind: 'habit', name: 'Leer', goalId: null, days: [0, 1, 2, 3, 4, 5, 6],
@@ -101,4 +101,63 @@ test('normalize tolera datos incompletos', () => {
   assert.deepEqual(s.items[0].pauses, []);
   assert.equal(s.settings.onboarded, false);
   assert.equal(normalize(null).items.length, 0);
+});
+
+test('pausa con fecha de vuelta: el hábito vuelve solo', () => {
+  let s = upsertItem(emptyState(), habit());
+  s = togglePause(s, 'h1', '2026-12-12', '2026-12-14');
+  assert.equal(dayStats(s, '2026-12-13', TODAY).kind, 'rest');
+  assert.equal(dayStats(s, '2026-12-14', TODAY).kind, 'rest');
+  assert.equal(dayStats(s, '2026-12-15', TODAY).kind, 'done');
+  assert.equal(isPausedNow(s.items[0], '2026-12-13'), true);
+  assert.equal(pauseEnd(s.items[0], '2026-12-13'), '2026-12-14');
+  assert.equal(isPausedNow(s.items[0], '2026-12-15'), false);
+  // Reanudar antes de tiempo cierra la pausa ayer.
+  s = togglePause(s, 'h1', '2026-12-14');
+  assert.deepEqual(s.items[0].pauses, [{ from: '2026-12-12', to: '2026-12-13' }]);
+});
+
+test('vacaciones: pausan todos los hábitos, no los eventos', () => {
+  let s = upsertItem(emptyState(), habit());
+  s = upsertItem(s, habit({ id: 'h2', name: 'Agua' }));
+  s = upsertItem(s, { id: 'e1', kind: 'event', name: 'Cena', date: '2026-12-17', goalId: null });
+  const r = startBreak(s, '2026-12-16', '2026-12-20', TODAY);
+  assert.ok(r.state);
+  s = r.state;
+  const hoy = dayStats(s, TODAY, TODAY);
+  assert.equal(hoy.total, 1); // solo el evento
+  assert.ok(hoy.brk);
+  const ayer = dayStats(s, '2026-12-16', TODAY);
+  assert.equal(ayer.kind, 'rest');
+  assert.equal(daySummary(ayer).title, 'De vacaciones');
+  assert.equal(dayStats(s, '2026-12-15', TODAY).total, 2);
+  assert.equal(dayStats(s, '2026-12-21', TODAY).kind, 'future');
+  assert.equal(currentBreak(s, TODAY).to, '2026-12-20');
+});
+
+test('vacaciones: no reescriben el pasado ni se solapan', () => {
+  const s = upsertItem(emptyState(), habit());
+  assert.match(startBreak(s, '2026-12-15', null, TODAY).error, /ayer/);
+  assert.match(startBreak(s, '2026-12-20', '2026-12-18', TODAY).error, /antes/);
+  const r = startBreak(s, '2026-12-24', null, TODAY).state;
+  assert.match(startBreak(r, '2026-12-30', '2027-01-02', TODAY).error, /Ya tienes/);
+  assert.ok(startBreak(r, '2026-12-18', '2026-12-20', TODAY).state);
+});
+
+test('terminar vacaciones: cierra ayer o anula si no empezaron', () => {
+  let s = upsertItem(emptyState(), habit());
+  s = startBreak(s, '2026-12-16', null, TODAY).state;
+  const id = s.breaks[0].id;
+  s = endBreak(s, id, TODAY);
+  assert.deepEqual(s.breaks.map(({ from, to }) => ({ from, to })), [{ from: '2026-12-16', to: '2026-12-16' }]);
+  assert.equal(dayStats(s, TODAY, TODAY).total, 1);
+  assert.equal(currentBreak(s, TODAY), null);
+  let f = startBreak(upsertItem(emptyState(), habit()), '2026-12-24', '2026-12-26', TODAY).state;
+  f = endBreak(f, f.breaks[0].id, TODAY);
+  assert.deepEqual(f.breaks, []);
+});
+
+test('vacaciones viajan en la copia de seguridad', () => {
+  const s = normalize({ items: [], breaks: [{ id: 'b', from: '2026-12-20', to: null }, 'basura'] });
+  assert.deepEqual(s.breaks, [{ id: 'b', from: '2026-12-20', to: null }]);
 });
