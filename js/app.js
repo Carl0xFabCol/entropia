@@ -4,11 +4,17 @@ import {
 } from './dates.js';
 import {
   PALETTES, GOAL_COLORS, dayStats, level, canEdit, yearStats, daySummary, progress, toCSV, daysOn,
+  VIDA, PROYECTOS, winsOn, winDays, projectLastActivity, daysSince, weekSummary, STALE_DAYS,
 } from './logic.js';
 import {
   load, save, clear, normalize, emptyState, uid, setLog, upsertGoal, deleteGoal, upsertItem,
   removeItem, togglePause, isPausedNow, pauseEnd, currentBreak, startBreak, endBreak, setNote, NOTE_MAX,
+  upsertProject, deleteProject, upsertMilestone, toggleMilestone, deleteMilestone, addWin, deleteWin,
+  upsertMoney, deleteMoney, WIN_MAX, WIN_SOURCES,
 } from './store.js';
+import { CATEGORIES, CAT_COLORS, fmtMoney, parseAmount, monthSummary, addMonths, monthOf } from './money.js';
+import { dayMarkdown, weekMarkdown, weekId } from './export-md.js';
+import { vaultSupported, writeToVault } from './vault.js';
 import { icons } from './icons.js';
 import * as reminders from './reminders.js';
 import { makeBackup, backupFileName, readBackup, summarize, isEmpty } from './backup.js';
@@ -44,6 +50,9 @@ const ui = {
   aiOnlyFree: false,
   aiOnlyActive: false,
   aiMaintaining: false,
+  finMonth: today.slice(0, 7),
+  finKind: 'gasto',
+  week: null,
 };
 
 // Modo IA: claves y conversación, guardadas aparte de los datos (no van en la copia).
@@ -58,11 +67,23 @@ const sheetRoot = document.getElementById('sheet');
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const pctText = (p) => `${Math.round(p * 100)} %`;
 const goalById = (id) => state.goals.find((g) => g.id === id);
+const projectById = (id) => (id ? (state.projects || []).find((p) => p.id === id) : null);
+const activeProjects = () => (state.projects || []).filter((p) => !p.archived);
+const mondayOf = (key) => addDays(key, -weekday(key));
+
+// Días con logros por filtro del mapa; se recalcula cuando cambian los datos.
+let winCache = new Map();
+function hasWin(key, filter = null) {
+  const f = filter ?? '';
+  if (!winCache.has(f)) winCache.set(f, winDays(state, filter || null));
+  return winCache.get(f).has(key);
+}
 const paletteOf = (goal) => PALETTES[goal?.color] || PALETTES.ambar;
 const paletteVars = (pal) => pal.steps.map((c, i) => `--p${i}:${c}`).join(';');
 
 function commit(next) {
   state = next;
+  winCache = new Map();
   save(state);
   render();
   reminders.schedule(state.settings, () => dayStats(state, today, today));
@@ -71,7 +92,8 @@ function commit(next) {
 function route() {
   const r = location.hash.replace(/^#\/?/, '');
   if (r === 'ia') return state.settings.ai ? 'ia' : 'hoy';
-  return ['hoy', 'mapa', 'objetivos'].includes(r) ? r : 'hoy';
+  if (r === 'objetivos') return 'proyectos';
+  return ['hoy', 'mapa', 'proyectos', 'semana', 'finanzas'].includes(r) ? r : 'hoy';
 }
 
 function toast(text) {
@@ -85,13 +107,14 @@ function toast(text) {
 }
 
 // ——— Piezas comunes ———
-function cellClass(st, key, extra = '') {
+function cellClass(st, key, extra = '', filter = null) {
   let c = 'cell';
   if (st.kind === 'future') c += ' future';
   else if (st.kind === 'none') c += ' none';
   else if (st.kind === 'done') c += ` l${level(st.pct)}`;
   if (st.brk && st.kind !== 'done') c += ' brk';
   if (key && state.notes?.[key]) c += ' has-note';
+  if (key && hasWin(key, filter)) c += ' has-win';
   if (key === today) c += ' today';
   return `${c} ${extra}`.trim();
 }
@@ -117,8 +140,9 @@ function statusText(st) {
 
 function itemMeta(it) {
   const goal = goalById(it.goalId);
+  const proj = projectById(it.projectId);
   const kind = it.kind === 'habit' ? 'Hábito' : 'Evento';
-  return `${kind} · ${goal ? esc(goal.name) : 'Sin objetivo'}`;
+  return `${kind} · ${proj ? esc(proj.name) : goal ? esc(goal.name) : 'Sin objetivo'}`;
 }
 
 function scheduleText(it) {
@@ -176,12 +200,31 @@ function ring(st, celebrate) {
 
 function nav(current) {
   const tab = (id, label, icon) =>
-    `<a href="#${id}" ${current === id ? 'aria-current="page"' : ''}>${icon}${label}</a>`;
+    `<a href="#${id}" ${current === id || (id === 'proyectos' && current === 'semana') ? 'aria-current="page"' : ''}>${icon}${label}</a>`;
+  const fab = current === 'ia' ? ''
+    : current === 'finanzas'
+      ? `<button type="button" class="fab" data-act="new-money" aria-label="Apuntar gasto o ingreso">${icons.plus}</button>`
+      : `<button type="button" class="fab" data-act="new-item" aria-label="Añadir hábito o evento">${icons.plus}</button>`;
   return `
-    ${current === 'ia' ? '' : `<button type="button" class="fab" data-act="new-item" aria-label="Añadir hábito o evento">${icons.plus}</button>`}
-    <nav class="tabs ${state.settings.ai ? 'four' : ''}" aria-label="Secciones"><div class="inner">
-      ${tab('hoy', 'Hoy', icons.sun)}${state.settings.ai ? tab('ia', 'IA', icons.spark) : ''}${tab('mapa', 'Mapa', icons.grid)}${tab('objetivos', 'Objetivos', icons.target)}
+    ${fab}
+    <nav class="tabs ${state.settings.ai ? 'five' : 'four'}" aria-label="Secciones"><div class="inner">
+      ${tab('hoy', 'Hoy', icons.sun)}${state.settings.ai ? tab('ia', 'IA', icons.spark) : ''}${tab('mapa', 'Mapa', icons.grid)}${tab('proyectos', 'Proyectos', icons.folder)}${tab('finanzas', 'Finanzas', icons.pie)}
     </div></nav>`;
+}
+
+const SOURCE_NAMES = { ...WIN_SOURCES, finanzas: 'Finanzas' };
+function winRow(w, editable) {
+  const proj = projectById(w.projectId);
+  const meta = [SOURCE_NAMES[w.source] || w.source, proj ? esc(proj.name) : null, w.amount ? fmtMoney(w.amount, 'ingreso') : null,
+    w.at && w.source !== 'finanzas' ? new Date(w.at).toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' }) : null].filter(Boolean).join(' · ');
+  const del = editable && !w.moneyId
+    ? `<button type="button" class="icon-btn sm" data-act="delete-win" data-id="${w.id}" aria-label="Borrar el logro «${esc(w.text)}»">${icons.close}</button>` : '';
+  return `
+    <div class="win-row">
+      <span class="win-dot" aria-hidden="true"></span>
+      <div class="body"><div class="name">${esc(w.text)}</div><div class="meta">${meta}</div></div>
+      ${del}
+    </div>`;
 }
 
 // ——— Hoy ———
@@ -206,9 +249,15 @@ function viewHoy() {
       ${isToday ? `<button type="button" class="btn" data-act="end-break" data-id="${st.brk.id}">He vuelto: terminar vacaciones</button>` : ''}</div>`;
   } else if (!st.items.length) {
     tasks = `<div class="card empty"><p>${isToday ? 'Hoy' : 'Ayer'} no había nada programado. Descansar también es parte del año.</p></div>`;
+  } else if (st.items.some((it) => it.projectId) && st.items.some((it) => !it.projectId)) {
+    // Con proyectos, lo personal y el trabajo se ven por separado.
+    const group = (title, list) => `<h3 class="group-title">${title}</h3>${list.map((it) => taskRow(it, key, st.log[it.id], true)).join('')}`;
+    tasks = group('Vida', st.items.filter((it) => !it.projectId)) + group('Proyectos', st.items.filter((it) => it.projectId));
   } else {
     tasks = st.items.map((it) => taskRow(it, key, st.log[it.id], true)).join('');
   }
+  const wins = winsOn(state, key);
+  const showWins = wins.length || activeProjects().length;
 
   // Últimas 20 semanas, de lunes a domingo, terminando en la semana actual.
   const start = addDays(today, -weekday(today) - 7 * 19);
@@ -247,6 +296,16 @@ function viewHoy() {
       ${tasks}
     </section>
 
+    ${showWins ? `
+    <section class="stack" aria-label="Logros">
+      <div class="row-between">
+        <h2 class="section-title">${isToday ? 'Registrado hoy' : 'Registrado ayer'}</h2>
+        <button type="button" class="link-btn" data-act="new-win" data-day="${key}">+ Apuntar logro</button>
+      </div>
+      ${wins.length ? `<div class="card wins">${wins.map((w) => winRow(w, true)).join('')}</div>`
+        : `<p class="hint">Lo que haces fuera de lo programado: un commit, una llamada, una versión publicada. No cambia el color del día; el mapa lo marca con un punto.</p>`}
+    </section>` : ''}
+
     ${noteField(key, isToday ? 'Nota de hoy' : 'Nota de ayer')}
 
     <section class="card stack">
@@ -267,14 +326,18 @@ function viewHoy() {
 // ——— Mapa ———
 function viewMapa() {
   const year = ui.mapYear;
-  const goal = ui.mapGoal ? goalById(ui.mapGoal) : null;
-  if (ui.mapGoal && !goal) ui.mapGoal = null;
-  const gid = goal ? goal.id : null;
+  const special = ui.mapGoal === VIDA || ui.mapGoal === PROYECTOS;
+  if (special && !activeProjects().length && !state.items.some((i) => i.projectId)) ui.mapGoal = null;
+  const goal = ui.mapGoal && !special ? goalById(ui.mapGoal) : null;
+  if (ui.mapGoal && !goal && !special) ui.mapGoal = null;
+  const gid = special && ui.mapGoal ? ui.mapGoal : goal ? goal.id : null;
   const pal = paletteOf(goal);
   const thisYear = fromKey(today).getFullYear();
   const ys = yearStats(state, year, today, gid);
 
-  const chips = [{ id: null, name: 'Todo', color: 'ambar' }, ...state.goals].map((g) => `
+  const withProjects = (state.projects || []).length > 0;
+  const split = withProjects ? [{ id: VIDA, name: 'Vida', color: 'ambar' }, { id: PROYECTOS, name: 'Proyectos', color: 'ambar' }] : [];
+  const chips = [{ id: null, name: 'Todo', color: 'ambar' }, ...split, ...state.goals].map((g) => `
     <button type="button" class="chip" data-act="map-goal" data-id="${g.id ?? ''}" aria-pressed="${(g.id ?? null) === gid}">
       <span class="dot" style="background:${paletteOf(g).steps[4]}" aria-hidden="true"></span>${esc(g.name)}
     </button>`).join('');
@@ -286,8 +349,8 @@ function viewMapa() {
     for (let d = 1; d <= daysInMonth(year, m); d++) {
       const k = `${year}-${String(m + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
       const s = dayStats(state, k, today, gid);
-      cells += `<button type="button" class="${cellClass(s, k, k === ui.mapSel && k !== today ? 'sel' : '')}" data-act="map-sel" data-day="${k}"
-        aria-label="${esc(capitalize(longDate(k)))}: ${esc(statusText(s))}"></button>`;
+      cells += `<button type="button" class="${cellClass(s, k, k === ui.mapSel && k !== today ? 'sel' : '', gid)}" data-act="map-sel" data-day="${k}"
+        aria-label="${esc(capitalize(longDate(k)))}: ${esc(statusText(s))}${hasWin(k, gid) ? ', con logros' : ''}"></button>`;
     }
     const current = year === thisYear && m === fromKey(today).getMonth();
     months += `<div class="month ${current ? 'current' : ''}"><div class="mname">${capitalize(MONTHS[m].slice(0, 3))}</div><div class="mgrid">${cells}</div></div>`;
@@ -314,7 +377,7 @@ function viewMapa() {
       </div>
     </header>
 
-    ${state.goals.length ? `<div class="chips" role="group" aria-label="Filtrar por objetivo">${chips}</div>` : ''}
+    ${state.goals.length || withProjects ? `<div class="chips" role="group" aria-label="Filtrar el mapa">${chips}</div>` : ''}
 
     <div class="stats">
       <div class="stat"><div class="v num" style="color:${pal.steps[4]}">${ys.perfect}</div><div class="k">días al 100 %</div></div>
@@ -333,6 +396,7 @@ function viewMapa() {
       <span class="cell future gap"></span><span>Por venir</span>
       <span class="cell brk gap"></span><span>Vacaciones</span>
       <span class="cell has-note gap"></span><span>Con nota</span>
+      <span class="cell has-win gap"></span><span>Con logro</span>
     </div>
 
     <section class="card day-card" aria-live="polite">
@@ -344,6 +408,7 @@ function viewMapa() {
         </div>
       </div>
       ${selItems ? `<div class="stack">${selItems}</div>` : ''}
+      ${(() => { const ws = winsOn(state, ui.mapSel, gid); return ws.length ? `<div class="wins">${ws.map((w) => winRow(w, false)).join('')}</div>` : ''; })()}
       ${sel.items.length && !editable && sel.kind === 'done' ? '<p class="hint">Solo puedes marcar hoy y ayer, para que el mapa sea honesto.</p>' : ''}
       ${canEdit(ui.mapSel, today) ? noteField(ui.mapSel, 'Nota del día') : state.notes?.[ui.mapSel] ? `<blockquote class="note-text">${esc(state.notes[ui.mapSel])}</blockquote>` : ''}
     </section>
@@ -380,14 +445,62 @@ function miniStrip(gid) {
   return `<div class="strip" aria-hidden="true">${cells}</div>`;
 }
 
-function viewObjetivos() {
+function activityText(p) {
+  const last = projectLastActivity(state, p.id);
+  const d = daysSince(last || p.created || null, today);
+  if (!last && (d === null || d < STALE_DAYS)) return { text: 'Sin actividad todavía', stale: false };
+  if (d === 0) return { text: 'Activo hoy', stale: false };
+  if (d === 1) return { text: 'Activo ayer', stale: false };
+  return { text: d >= STALE_DAYS ? `Parado ${d} días` : `Activo hace ${d} días`, stale: d >= STALE_DAYS };
+}
+
+const LINK_LABELS = { repo: 'Repositorio', obsidian: 'Obsidian', claude: 'Claude', otro: 'Enlace' };
+const safeUrl = (u) => (/^(https?:|obsidian:)/i.test(u || '') ? u : null);
+
+function milestoneRow(m) {
+  const done = !!m.done;
+  return `
+    <div class="ms-row ${done ? 'done' : ''}">
+      <button type="button" class="ms-check" data-act="toggle-ms" data-id="${m.id}" aria-pressed="${done}" aria-label="${done ? 'Volver a abrir' : 'Cerrar'} el hito «${esc(m.name)}»">${done ? icons.check : ''}</button>
+      <button type="button" class="ms-name" data-act="edit-ms" data-id="${m.id}">${esc(m.name)}</button>
+      <span class="ms-date">${done ? `Hecho ${esc(shortDate(m.done))}` : m.date ? esc(shortDate(m.date)) : ''}</span>
+    </div>`;
+}
+
+function projectBlock(p, sortItems) {
+  const act = activityText(p);
+  const links = Object.entries(p.links || {}).filter(([, u]) => safeUrl(u))
+    .map(([k, u]) => `<a class="tag link-tag" href="${esc(safeUrl(u))}" target="_blank" rel="noopener">${icons.link}${LINK_LABELS[k] || 'Enlace'}</a>`).join('');
+  const ms = (state.milestones || []).filter((m) => m.projectId === p.id)
+    .sort((a, b) => (!!a.done - !!b.done) || String(a.date || '9999').localeCompare(String(b.date || '9999')));
+  const items = sortItems(state.items.filter((i) => !i.archived && i.projectId === p.id));
+  return `
+    <div class="project">
+      <div class="row-between">
+        <button type="button" class="pname" data-act="edit-project" data-id="${p.id}">${esc(p.name)}</button>
+        <span class="small ${act.stale ? 'stale' : 'muted'}">${act.text}</span>
+      </div>
+      ${links ? `<div class="tags">${links}</div>` : ''}
+      ${ms.length ? `<div class="ms-list">${ms.map(milestoneRow).join('')}</div>` : ''}
+      ${items.length ? `<div>${items.map(itemRow).join('')}</div>` : ''}
+      <div class="row-gap">
+        <button type="button" class="link-btn" data-act="new-ms" data-project="${p.id}">+ Hito</button>
+        <button type="button" class="link-btn" data-act="new-item" data-project="${p.id}" data-goal="${p.goalId || ''}">+ Tarea</button>
+        <button type="button" class="link-btn" data-act="new-win" data-day="${today}" data-project="${p.id}">+ Logro</button>
+      </div>
+    </div>`;
+}
+
+function viewProyectos() {
   const active = state.items.filter((i) => !i.archived);
   const sortItems = (list) => [...list].sort((a, b) =>
     a.kind === b.kind ? (a.kind === 'event' ? a.date.localeCompare(b.date) : 0) : a.kind === 'habit' ? -1 : 1);
   const year = fromKey(today).getFullYear();
+  const projects = activeProjects();
 
   const goalCards = state.goals.map((g) => {
-    const items = sortItems(active.filter((i) => i.goalId === g.id));
+    const items = sortItems(active.filter((i) => i.goalId === g.id && !projectById(i.projectId)));
+    const projs = projects.filter((p) => p.goalId === g.id);
     const ys = yearStats(state, year, today, g.id);
     const pal = paletteOf(g);
     return `
@@ -399,35 +512,186 @@ function viewObjetivos() {
         </div>
         <div class="small muted">${g.deadline ? `Hasta el ${esc(shortDate(g.deadline))} · ` : ''}${ys.perfect} ${ys.perfect === 1 ? 'día' : 'días'} al 100 % · media ${ys.avg === null ? '—' : pctText(ys.avg)}</div>
         ${miniStrip(g.id)}
-        <div>${items.map(itemRow).join('') || '<p class="hint" style="padding-top:6px">Sin hábitos ni eventos todavía.</p>'}</div>
-        <button type="button" class="link-btn" data-act="new-item" data-goal="${g.id}" style="align-self:flex-start">+ Añadir a este objetivo</button>
+        ${projs.map((p) => projectBlock(p, sortItems)).join('')}
+        ${items.length ? `<div>${items.map(itemRow).join('')}</div>` : !projs.length ? '<p class="hint" style="padding-top:6px">Sin proyectos, hábitos ni eventos todavía.</p>' : ''}
+        <div class="row-gap">
+          <button type="button" class="link-btn" data-act="new-project" data-goal="${g.id}">+ Proyecto</button>
+          <button type="button" class="link-btn" data-act="new-item" data-goal="${g.id}">+ Hábito o evento</button>
+        </div>
       </section>`;
   }).join('');
 
-  const loose = sortItems(active.filter((i) => !i.goalId || !goalById(i.goalId)));
-  const looseCard = loose.length ? `
+  const looseProjects = projects.filter((p) => !p.goalId || !goalById(p.goalId));
+  const loose = sortItems(active.filter((i) => (!i.goalId || !goalById(i.goalId)) && !projectById(i.projectId)));
+  const looseCard = loose.length || looseProjects.length ? `
     <section class="card goal-card">
       <div class="goal-head"><span class="dot" style="background:var(--dim)" aria-hidden="true"></span><h2 class="gname" style="margin:0">Sin objetivo</h2></div>
-      <div>${loose.map(itemRow).join('')}</div>
+      ${looseProjects.map((p) => projectBlock(p, sortItems)).join('')}
+      ${loose.length ? `<div>${loose.map(itemRow).join('')}</div>` : ''}
     </section>` : '';
 
   const archived = state.items.filter((i) => i.archived);
+  const archivedProjects = (state.projects || []).filter((p) => p.archived);
   return `
   <main class="screen">
     <header class="head">
       <div>
-        <div class="kicker">Lo que estás construyendo</div>
-        <h1>Objetivos</h1>
+        <div class="kicker">Objetivos, proyectos e hitos</div>
+        <h1>Proyectos</h1>
       </div>
-      <button type="button" class="icon-btn" data-act="new-goal" aria-label="Nuevo objetivo">${icons.plus}</button>
+      <div class="head-actions">
+        <a class="btn sm" href="#semana">Semana</a>
+        <button type="button" class="icon-btn" data-act="new-goal" aria-label="Nuevo objetivo">${icons.plus}</button>
+      </div>
     </header>
     ${goalCards}
     ${looseCard}
-    ${!state.goals.length ? `<div class="card empty"><p>Un objetivo agrupa hábitos y eventos y tiene su propio mapa.</p>
+    ${!state.goals.length ? `<div class="card empty"><p>Un objetivo agrupa proyectos, hábitos y eventos, y tiene su propio mapa. Un proyecto tiene hitos y logros.</p>
       <button type="button" class="btn primary" data-act="new-goal">Crear un objetivo</button></div>` : ''}
+    ${state.goals.length && !projects.length ? `<button type="button" class="btn block dashed" data-act="new-project">+ Nuevo proyecto</button>` : ''}
     ${archived.length ? `<p class="hint">${archived.length} ${archived.length === 1 ? 'tarea archivada' : 'tareas archivadas'}: siguen contando en los días pasados del mapa.</p>` : ''}
+    ${archivedProjects.length ? `<p class="hint">${archivedProjects.length} ${archivedProjects.length === 1 ? 'proyecto archivado' : 'proyectos archivados'}: ${archivedProjects.map((p) => `<button type="button" class="link-btn" data-act="edit-project" data-id="${p.id}">${esc(p.name)}</button>`).join(', ')}.</p>` : ''}
   </main>
-  ${nav('objetivos')}`;
+  ${nav('proyectos')}`;
+}
+
+// ——— Semana ———
+function viewSemana() {
+  const monday = ui.week || mondayOf(today);
+  const thisMonday = mondayOf(today);
+  const w = weekSummary(state, monday, today);
+  const days = w.days.map((d, i) => `
+    <div class="wday">
+      <span class="small muted">${WEEKDAY_INITIALS[i]}</span>
+      <span class="${cellClass(d, d.key)} big" title="${esc(shortDate(d.key))}: ${esc(statusText(d))}"></span>
+    </div>`).join('');
+  const moved = w.moved.map((m) => `
+    <div class="moved">
+      <div><strong>${esc(m.project.name)}</strong> <span class="small muted">· ${plural(m.wins.length, 'logro', 'logros')}${m.milestones.length ? ` · ${plural(m.milestones.length, 'hito cerrado', 'hitos cerrados')}` : ''}</span></div>
+      <ul class="small">${[...m.milestones.map((h) => `<li>Hito cerrado: ${esc(h.name)}</li>`), ...m.wins.slice(0, 4).map((x) => `<li>${esc(x.text)}</li>`)].join('')}${m.wins.length > 4 ? `<li class="muted">y ${m.wins.length - 4} más</li>` : ''}</ul>
+    </div>`).join('');
+  const stalled = w.stalled.map((x) => `
+    <div class="moved">
+      <div><strong>${esc(x.project.name)}</strong> <span class="small stale">· ${x.days} días sin actividad</span></div>
+      <div class="small muted">¿Pausarlo o ponerle un hito nuevo?</div>
+    </div>`).join('');
+  return `
+  <main class="screen">
+    <header class="head">
+      <div>
+        <a href="#proyectos" class="kicker" style="text-decoration:none;color:var(--amber)">‹ Proyectos</a>
+        <h1 style="font-size:24px">Semana del ${esc(shortDate(w.from))} al ${esc(shortDate(w.to))}</h1>
+      </div>
+      <div class="head-actions">
+        <button type="button" class="icon-btn" data-act="week" data-delta="-1" aria-label="Semana anterior">${icons.left}</button>
+        <button type="button" class="icon-btn" data-act="week" data-delta="1" aria-label="Semana siguiente" ${monday >= thisMonday ? 'disabled' : ''}>${icons.right}</button>
+      </div>
+    </header>
+    <section class="card stack">
+      <div class="wdays">${days}</div>
+      <div class="stats" style="margin:0">
+        <div class="stat"><div class="v num" style="color:var(--amber)">${w.avg === null ? '—' : pctText(w.avg)}</div><div class="k">programado hecho</div></div>
+        <div class="stat"><div class="v num">${w.wins.length}</div><div class="k">${w.wins.length === 1 ? 'logro' : 'logros'}</div></div>
+        <div class="stat"><div class="v num">${w.closed.length}</div><div class="k">${w.closed.length === 1 ? 'hito cerrado' : 'hitos cerrados'}</div></div>
+      </div>
+    </section>
+    <section class="stack">
+      <h2 class="section-title">Se movió</h2>
+      ${moved ? `<div class="card stack">${moved}</div>` : '<p class="hint">Ningún proyecto tiene logros ni hitos esta semana.</p>'}
+    </section>
+    ${stalled ? `<section class="stack"><h2 class="section-title">Se paró</h2><div class="card stack">${stalled}</div></section>` : ''}
+    <section class="stack">
+      <h2 class="section-title">Llevar a Obsidian</h2>
+      <div class="row-gap">
+        ${vaultSupported() ? `<button type="button" class="btn primary" data-act="vault-week">${icons.download}Guardar en el vault</button>` : ''}
+        <button type="button" class="btn" data-act="md-week">Descargar .md</button>
+        <button type="button" class="btn" data-act="md-day">Nota de hoy .md</button>
+      </div>
+      <p class="hint">${vaultSupported() ? 'Elige la carpeta de tu vault una vez: Entropía escribe en «Entropía/Semanas» y «Entropía/Días».' : 'En Chrome o Edge de escritorio puedes guardarlo directamente en la carpeta de tu vault.'}</p>
+    </section>
+  </main>
+  ${nav('semana')}`;
+}
+
+// ——— Finanzas ———
+function catColor(kind, name) {
+  const i = CATEGORIES[kind].indexOf(name);
+  return CAT_COLORS[(i < 0 ? CATEGORIES[kind].length - 1 : i) % CAT_COLORS.length];
+}
+
+function donut(cats, kind, total) {
+  const r = 52;
+  const c = 2 * Math.PI * r;
+  let acc = 0;
+  const segs = cats.map((x) => {
+    const len = (x.total / total) * c;
+    const gap = cats.length > 1 ? 2 : 0;
+    const seg = `<circle cx="66" cy="66" r="${r}" fill="none" stroke="${catColor(kind, x.name)}" stroke-width="18"
+      stroke-dasharray="${Math.max(len - gap, 0.5).toFixed(2)} ${c.toFixed(2)}" stroke-dashoffset="${(-acc).toFixed(2)}"/>`;
+    acc += len;
+    return seg;
+  }).join('');
+  return `<svg width="132" height="132" viewBox="0 0 132 132" aria-hidden="true"><g transform="rotate(-90 66 66)">${segs}</g></svg>`;
+}
+
+function moneyRow(m) {
+  const proj = projectById(m.projectId);
+  const meta = [esc(m.category), proj ? esc(proj.name) : null, m.date === today ? 'hoy' : m.date === addDays(today, -1) ? 'ayer' : esc(shortDate(m.date)), m.via === 'ia' ? 'con el agente' : null].filter(Boolean).join(' · ');
+  return `
+    <button type="button" class="money-row" data-act="edit-money" data-id="${m.id}">
+      <span class="sw" style="background:${catColor(m.kind, m.category)}" aria-hidden="true"></span>
+      <div class="body"><div class="name">${esc(m.note || m.category)}</div><div class="meta">${meta}</div></div>
+      <span class="amt ${m.kind}">${fmtMoney(m.amount, m.kind)}</span>
+    </button>`;
+}
+
+function viewFinanzas() {
+  const ym = ui.finMonth;
+  const sum = monthSummary(state, ym);
+  const kind = ui.finKind;
+  const cats = sum.cats[kind];
+  const total = kind === 'gasto' ? sum.gastos : sum.ingresos;
+  const [y, m] = ym.split('-').map(Number);
+  const chart = cats.length ? `
+    <section class="card fin-chart">
+      <div class="donut">${donut(cats, kind, total)}
+        <div class="center"><div class="v num">${fmtMoney(total)}</div><div class="k">${kind === 'gasto' ? 'gastado' : 'ingresado'}</div></div>
+      </div>
+      <ul class="legend-list" aria-label="${kind === 'gasto' ? 'Gastos' : 'Ingresos'} por categoría">
+        ${cats.map((x) => `<li><span class="sw" style="background:${catColor(kind, x.name)}" aria-hidden="true"></span><span class="n">${esc(x.name)}</span><span class="a num">${fmtMoney(x.total)}</span></li>`).join('')}
+      </ul>
+    </section>` : `<div class="card empty"><p>Sin ${kind === 'gasto' ? 'gastos' : 'ingresos'} en ${MONTHS[m - 1]}.${state.settings.ai ? ' Prueba a decirle al agente «me he gastado 2,40 en un café».' : ''}</p></div>`;
+  return `
+  <main class="screen">
+    <header class="head">
+      <div>
+        <div class="kicker">${capitalize(MONTHS[m - 1])} ${y}</div>
+        <h1>Finanzas</h1>
+      </div>
+      <div class="head-actions">
+        <button type="button" class="icon-btn" data-act="fin-month" data-delta="-1" aria-label="Mes anterior">${icons.left}</button>
+        <button type="button" class="icon-btn" data-act="fin-month" data-delta="1" aria-label="Mes siguiente" ${ym >= today.slice(0, 7) ? 'disabled' : ''}>${icons.right}</button>
+      </div>
+    </header>
+    <section class="card fin-sum">
+      <div><div class="k">Ingresos</div><div class="v num">${fmtMoney(sum.ingresos)}</div></div>
+      <div><div class="k">Gastos</div><div class="v num">${fmtMoney(sum.gastos)}</div></div>
+      <div><div class="k">Balance</div><div class="v num" style="color:${sum.balance >= 0 ? 'var(--amber)' : '#FF8A75'}">${sum.balance > 0 ? '+' : ''}${fmtMoney(sum.balance)}</div></div>
+    </section>
+    <div class="seg" role="group" aria-label="Qué mostrar">
+      <button type="button" data-act="fin-kind" data-kind="gasto" aria-pressed="${kind === 'gasto'}">Gastos</button>
+      <button type="button" data-act="fin-kind" data-kind="ingreso" aria-pressed="${kind === 'ingreso'}">Ingresos</button>
+    </div>
+    ${chart}
+    <section class="stack">
+      <div class="row-between">
+        <h2 class="section-title">Movimientos</h2>
+        <button type="button" class="link-btn" data-act="new-money">+ Apuntar</button>
+      </div>
+      ${sum.list.length ? `<div class="card list-card">${sum.list.map(moneyRow).join('')}</div>` : '<p class="hint">Nada apuntado este mes.</p>'}
+    </section>
+  </main>
+  ${nav('finanzas')}`;
 }
 
 // ——— Bienvenida ———
@@ -555,8 +819,14 @@ function finishOnboarding(reminder) {
 }
 
 // ——— Hojas: crear y editar ———
-function sheetItem({ id, goalId }) {
+function projectOptions(selected, label = 'Sin proyecto') {
+  const ps = (state.projects || []).filter((p) => !p.archived || p.id === selected);
+  return `<option value="">${label}</option>${ps.map((p) => `<option value="${p.id}" ${p.id === selected ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}`;
+}
+
+function sheetItem({ id, goalId, projectId }) {
   const it = id ? state.items.find((i) => i.id === id) : null;
+  const pid = it ? it.projectId : projectId || null;
   const kind = it?.kind || 'habit';
   const days = it ? daysOn(it, today) : [0, 1, 2, 3, 4, 5, 6];
   const qty = !!it?.target;
@@ -598,9 +868,15 @@ function sheetItem({ id, goalId }) {
         <div class="field"><label for="f-unit">Unidad</label><input id="f-unit" name="unit" class="input" maxlength="20" value="${esc(it?.unit || 'vasos')}"></div>
       </div>
     </div>
+    ${(state.projects || []).length ? `
+    <div class="field">
+      <label for="f-project">Proyecto</label>
+      <select id="f-project" name="project" class="input">${projectOptions(pid, 'Ninguno: es de mi vida personal')}</select>
+    </div>` : ''}
     <div class="field">
       <label for="f-goal">Objetivo</label>
       <select id="f-goal" name="goal" class="input"><option value="">Sin objetivo</option>${goals}</select>
+      ${(state.projects || []).length ? '<p class="hint">Si eliges un proyecto, la tarea va al objetivo del proyecto.</p>' : ''}
     </div>
     <div class="actions">
       <button type="submit" class="btn primary block">${it ? 'Guardar' : 'Crear'}</button>
@@ -642,6 +918,118 @@ function sheetGoal({ id }) {
     <div class="actions">
       <button type="submit" class="btn primary block">${g ? 'Guardar' : 'Crear objetivo'}</button>
       ${g ? `<button type="button" class="btn danger block" data-act="delete-goal" data-id="${g.id}">${ui.confirmWipe === g.id ? 'Toca otra vez: sus tareas quedan sin objetivo' : 'Eliminar objetivo'}</button>` : ''}
+    </div>
+  </form>`;
+}
+
+function sheetProject({ id, goalId }) {
+  const p = id ? projectById(id) : null;
+  const g = p ? p.goalId : goalId || null;
+  const goals = state.goals.map((x) => `<option value="${x.id}" ${x.id === g ? 'selected' : ''}>${esc(x.name)}</option>`).join('');
+  const link = (k, label, ph) => `
+    <div class="field"><label for="p-${k}">${label}</label>
+      <input id="p-${k}" name="${k}" class="input" type="url" inputmode="url" value="${esc(p?.links?.[k] || '')}" placeholder="${ph}" autocomplete="off"></div>`;
+  return `
+  <h2 id="sheet-title">${p ? 'Editar proyecto' : 'Nuevo proyecto'}</h2>
+  <form data-form="project" data-id="${p?.id || ''}">
+    <div class="field">
+      <label for="p-name">Nombre</label>
+      <input id="p-name" name="name" class="input" required maxlength="60" value="${esc(p?.name || '')}" placeholder="Mi SaaS" autocomplete="off">
+    </div>
+    <div class="field">
+      <label for="p-goal">Objetivo</label>
+      <select id="p-goal" name="goal" class="input"><option value="">Sin objetivo</option>${goals}</select>
+    </div>
+    <details class="field" ${p && Object.values(p.links || {}).some(Boolean) ? 'open' : ''}>
+      <summary class="label">Enlaces (opcional)</summary>
+      ${link('repo', 'Repositorio', 'https://github.com/…')}
+      ${link('obsidian', 'Nota o carpeta de Obsidian', 'obsidian://open?vault=…')}
+      ${link('claude', 'Proyecto o sesión de Claude', 'https://claude.ai/…')}
+    </details>
+    <div class="actions">
+      <button type="submit" class="btn primary block">${p ? 'Guardar' : 'Crear proyecto'}</button>
+      ${p ? `<button type="button" class="btn block" data-act="archive-project" data-id="${p.id}">${p.archived ? 'Reactivar proyecto' : 'Archivar proyecto'}</button>
+      <button type="button" class="btn danger block" data-act="delete-project" data-id="${p.id}">${ui.confirmWipe === p.id ? 'Toca otra vez: se borran sus hitos' : 'Eliminar proyecto'}</button>` : ''}
+    </div>
+  </form>`;
+}
+
+function sheetMilestone({ id, projectId }) {
+  const m = id ? (state.milestones || []).find((x) => x.id === id) : null;
+  const proj = projectById(m ? m.projectId : projectId);
+  return `
+  <h2 id="sheet-title">${m ? 'Editar hito' : `Nuevo hito${proj ? ` en ${esc(proj.name)}` : ''}`}</h2>
+  <form data-form="milestone" data-id="${m?.id || ''}" data-project="${esc(m ? m.projectId : projectId)}">
+    <div class="field">
+      <label for="m-name">Hito</label>
+      <input id="m-name" name="name" class="input" required maxlength="80" value="${esc(m?.name || '')}" placeholder="Publicar la versión 1" autocomplete="off">
+    </div>
+    <div class="field">
+      <label for="m-date">Fecha objetivo (opcional)</label>
+      <input id="m-date" name="date" type="date" class="input" value="${esc(m?.date || '')}">
+    </div>
+    <div class="actions">
+      <button type="submit" class="btn primary block">${m ? 'Guardar' : 'Crear hito'}</button>
+      ${m ? `<button type="button" class="btn danger block" data-act="delete-ms" data-id="${m.id}">${ui.confirmWipe === m.id ? 'Toca otra vez para eliminar' : 'Eliminar hito'}</button>` : ''}
+    </div>
+  </form>`;
+}
+
+function sheetWin({ day, projectId }) {
+  const key = day && canEdit(day, today) ? day : today;
+  return `
+  <h2 id="sheet-title">Apuntar logro de ${key === today ? 'hoy' : 'ayer'}</h2>
+  <form data-form="win" data-day="${key}">
+    <div class="field">
+      <label for="w-text">Qué has conseguido</label>
+      <input id="w-text" name="text" class="input" required maxlength="${WIN_MAX}" placeholder="Publicada la vista Semana" autocomplete="off">
+    </div>
+    ${(state.projects || []).length ? `
+    <div class="field">
+      <label for="w-project">Proyecto</label>
+      <select id="w-project" name="project" class="input">${projectOptions(projectId || null, 'Ninguno')}</select>
+    </div>` : ''}
+    <p class="hint">Un logro no cambia el color del día: el mapa lo marca con un punto. Los agentes también pueden apuntarlos.</p>
+    <div class="actions"><button type="submit" class="btn primary block">Apuntar</button></div>
+  </form>`;
+}
+
+function sheetMoney({ id }) {
+  const m = id ? (state.money || []).find((x) => x.id === id) : null;
+  const kind = m?.kind || ui.finKind || 'gasto';
+  const catSelect = (k) => `
+    <div class="field" data-only="${k}" ${kind === k ? '' : 'hidden'}>
+      <label for="mo-cat-${k}">Categoría</label>
+      <select id="mo-cat-${k}" name="cat_${k}" class="input">${CATEGORIES[k].map((c) => `<option ${(m?.kind === k ? m.category : '') === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>
+    </div>`;
+  return `
+  <h2 id="sheet-title">${m ? 'Editar movimiento' : 'Apuntar'}</h2>
+  <form data-form="money" data-id="${m?.id || ''}">
+    <div class="seg" role="group" aria-label="Tipo">
+      <button type="button" data-act="kind" data-kind="gasto" aria-pressed="${kind === 'gasto'}">Gasto</button>
+      <button type="button" data-act="kind" data-kind="ingreso" aria-pressed="${kind === 'ingreso'}">Ingreso</button>
+    </div>
+    <input type="hidden" name="kind" value="${kind}">
+    <div class="row">
+      <div class="field"><label for="mo-amount">Importe (€)</label>
+        <input id="mo-amount" name="amount" class="input num" required inputmode="decimal" autocomplete="off" placeholder="2,40" value="${m ? (m.amount / 100).toFixed(2).replace('.', ',') : ''}"></div>
+      <div class="field"><label for="mo-date">Fecha</label>
+        <input id="mo-date" name="date" type="date" class="input" max="${today}" value="${esc(m?.date || today)}"></div>
+    </div>
+    ${catSelect('gasto')}${catSelect('ingreso')}
+    <div class="field">
+      <label for="mo-note">Concepto (opcional)</label>
+      <input id="mo-note" name="note" class="input" maxlength="80" value="${esc(m?.note || '')}" placeholder="Café" autocomplete="off">
+    </div>
+    ${(state.projects || []).length ? `
+    <div class="field">
+      <label for="mo-project">Proyecto</label>
+      <select id="mo-project" name="project" class="input">${projectOptions(m?.projectId || null, 'Ninguno')}</select>
+      <p class="hint">Un ingreso enlazado a un proyecto cuenta como logro suyo.</p>
+    </div>` : ''}
+    <div class="actions">
+      <button type="submit" class="btn primary block">${m ? 'Guardar' : 'Apuntar'}</button>
+      ${m ? `<button type="button" class="btn danger block" data-act="delete-money" data-id="${m.id}">${ui.confirmWipe === m.id ? 'Toca otra vez para eliminar' : 'Eliminar'}</button>` : ''}
     </div>
   </form>`;
 }
@@ -764,7 +1152,7 @@ function sheetRestore(sh) {
 function renderSheet() {
   const s = ui.sheet;
   if (!s) { sheetRoot.innerHTML = ''; return; }
-  const body = { item: sheetItem, goal: sheetGoal, qty: sheetQty, settings: sheetSettings, restore: sheetRestore, 'ai-models': sheetModels, 'ai-prov': sheetProviders, 'ai-history': sheetHistory, 'ai-memory': sheetMemory }[s.type](s);
+  const body = { item: sheetItem, goal: sheetGoal, project: sheetProject, milestone: sheetMilestone, win: sheetWin, money: sheetMoney, qty: sheetQty, settings: sheetSettings, restore: sheetRestore, 'ai-models': sheetModels, 'ai-prov': sheetProviders, 'ai-history': sheetHistory, 'ai-memory': sheetMemory }[s.type](s);
   const wasOpen = !!sheetRoot.firstElementChild;
   sheetRoot.innerHTML = `
     <div class="sheet-backdrop" data-act="close-sheet" style="${wasOpen ? 'animation:none' : ''}">
@@ -1171,11 +1559,13 @@ const TOOL_ICON = {
   crear_objetivo: 'target', crear_habito: 'plus', crear_evento: 'calendar', editar_tarea: 'pencil', pausar_habito: 'pause',
   reanudar_habito: 'play', eliminar_tarea: 'trash', programar_vacaciones: 'calendar', terminar_vacaciones: 'calendar',
   marcar_tarea: 'checkThin', escribir_nota: 'note', cambiar_ajustes: 'gear',
+  registrar_logro: 'star', crear_proyecto: 'folder', crear_hito: 'flag', cerrar_hito: 'flag', apuntar_movimiento: 'pie',
 };
 const TOOL_KIND = {
   crear_objetivo: 'Objetivo', crear_habito: 'Hábito', crear_evento: 'Evento', editar_tarea: 'Cambio', pausar_habito: 'Pausa',
   reanudar_habito: 'Reanudar', eliminar_tarea: 'Eliminar', programar_vacaciones: 'Vacaciones', terminar_vacaciones: 'Vacaciones',
   marcar_tarea: 'Progreso', escribir_nota: 'Nota', cambiar_ajustes: 'Ajustes',
+  registrar_logro: 'Logro', crear_proyecto: 'Proyecto', crear_hito: 'Hito', cerrar_hito: 'Hito', apuntar_movimiento: 'Finanzas',
 };
 
 function proposalCard(m, p) {
@@ -1814,8 +2204,9 @@ function render() {
   const r = route();
   const chatFocused = document.activeElement?.id === 'ai-input';
   const y = window.scrollY;
-  app.innerHTML = r === 'mapa' ? viewMapa() : r === 'objetivos' ? viewObjetivos() : r === 'ia' ? viewIa() : viewHoy();
-  const titles = { hoy: 'Hoy', mapa: 'Mapa', objetivos: 'Objetivos', ia: 'IA' };
+  const views = { mapa: viewMapa, proyectos: viewProyectos, semana: viewSemana, finanzas: viewFinanzas, ia: viewIa, hoy: viewHoy };
+  app.innerHTML = views[r]();
+  const titles = { hoy: 'Hoy', mapa: 'Mapa', proyectos: 'Proyectos', semana: 'Semana', finanzas: 'Finanzas', ia: 'IA' };
   document.title = `${titles[r]} · Entropía`;
   if (r === 'ia') { afterIaRender(chatFocused, y); if (!ui.aiMaintaining && ai.keys.length) setTimeout(maintainModels, 400); }
   if (ui.sheet) renderSheet();
@@ -1872,7 +2263,7 @@ const actions = {
     markWithCelebration(day, (s) => setLog(s, day, id, v >= it.target ? null : v + 1));
   },
   settings: () => openSheet({ type: 'settings' }),
-  'new-item': (el) => openSheet({ type: 'item', goalId: el.dataset.goal || (route() === 'mapa' ? ui.mapGoal : null) }),
+  'new-item': (el) => openSheet({ type: 'item', goalId: el.dataset.goal || (route() === 'mapa' && goalById(ui.mapGoal) ? ui.mapGoal : null), projectId: el.dataset.project || null }),
   'edit-item': (el) => openSheet({ type: 'item', id: el.dataset.id }),
   'new-goal': () => openSheet({ type: 'goal' }),
   'edit-goal': (el) => openSheet({ type: 'goal', id: el.dataset.id }),
@@ -1883,7 +2274,7 @@ const actions = {
     form.elements.kind.value = k;
     form.querySelectorAll('[data-act=kind]').forEach((b) => b.setAttribute('aria-pressed', b === el));
     form.querySelectorAll('[data-only]').forEach((f) => { f.hidden = f.dataset.only !== k; });
-    form.elements.name.placeholder = k === 'habit' ? 'Leer 20 páginas' : 'Inscribirme en la carrera';
+    if (form.elements.name) form.elements.name.placeholder = k === 'habit' ? 'Leer 20 páginas' : 'Inscribirme en la carrera';
   },
   day: (el) => {
     el.setAttribute('aria-pressed', el.getAttribute('aria-pressed') !== 'true');
@@ -1929,6 +2320,64 @@ const actions = {
     if (ui.mapGoal === id) ui.mapGoal = null;
     commit(deleteGoal(state, id));
     closeSheet();
+  },
+  'new-project': (el) => openSheet({ type: 'project', goalId: el.dataset.goal || null }),
+  'edit-project': (el) => openSheet({ type: 'project', id: el.dataset.id }),
+  'archive-project': (el) => {
+    const p = projectById(el.dataset.id);
+    if (!p) return;
+    commit(upsertProject(state, { ...p, archived: !p.archived }));
+    closeSheet();
+    toast(p.archived ? 'Proyecto reactivado.' : 'Proyecto archivado. Su historial se queda.');
+  },
+  'delete-project': (el) => {
+    const id = el.dataset.id;
+    if (ui.confirmWipe !== id) { ui.confirmWipe = id; renderSheet(); return; }
+    commit(deleteProject(state, id));
+    closeSheet();
+    toast('Proyecto eliminado. Sus tareas y logros se quedan sin proyecto.');
+  },
+  'new-ms': (el) => openSheet({ type: 'milestone', projectId: el.dataset.project }),
+  'edit-ms': (el) => openSheet({ type: 'milestone', id: el.dataset.id }),
+  'toggle-ms': (el) => {
+    const m = (state.milestones || []).find((x) => x.id === el.dataset.id);
+    if (!m) return;
+    commit(toggleMilestone(state, m.id, today));
+    if (!m.done) toast(`Hito cerrado: ${m.name}.`);
+  },
+  'delete-ms': (el) => {
+    const id = el.dataset.id;
+    if (ui.confirmWipe !== id) { ui.confirmWipe = id; renderSheet(); return; }
+    commit(deleteMilestone(state, id));
+    closeSheet();
+  },
+  'new-win': (el) => openSheet({ type: 'win', day: el.dataset.day || today, projectId: el.dataset.project || null }),
+  'delete-win': (el) => { commit(deleteWin(state, el.dataset.id)); toast('Logro borrado.'); },
+  'new-money': () => openSheet({ type: 'money' }),
+  'edit-money': (el) => openSheet({ type: 'money', id: el.dataset.id }),
+  'delete-money': (el) => {
+    const id = el.dataset.id;
+    if (ui.confirmWipe !== id) { ui.confirmWipe = id; renderSheet(); return; }
+    commit(deleteMoney(state, id));
+    closeSheet();
+  },
+  'fin-month': (el) => { ui.finMonth = addMonths(ui.finMonth, Number(el.dataset.delta)); render(); },
+  'fin-kind': (el) => { ui.finKind = el.dataset.kind; render(); },
+  week: (el) => { ui.week = addDays(ui.week || mondayOf(today), 7 * Number(el.dataset.delta)); render(); },
+  'md-week': () => {
+    const monday = ui.week || mondayOf(today);
+    download(`${weekId(monday)}.md`, weekMarkdown(state, monday, today), 'text/markdown');
+  },
+  'md-day': () => download(`${today}.md`, dayMarkdown(state, today, today), 'text/markdown'),
+  'vault-week': async () => {
+    const monday = ui.week || mondayOf(today);
+    try {
+      const path = await writeToVault('Semanas', `${weekId(monday)}.md`, weekMarkdown(state, monday, today));
+      await writeToVault('Días', `${today}.md`, dayMarkdown(state, today, today));
+      toast(`Guardado en ${path.split('/').slice(0, -2).join('/')}.`);
+    } catch (err) {
+      if (err?.name !== 'AbortError') toast('No se pudo guardar en esa carpeta.');
+    }
   },
   'map-goal': (el) => { ui.mapGoal = el.dataset.id || null; render(); },
   'map-sel': (el) => { ui.mapSel = el.dataset.day; render(); },
@@ -2024,11 +2473,14 @@ const forms = {
       // Los días nuevos cuentan desde hoy; el pasado queda como estaba.
       schedule = [...(old.schedule || [{ from: old.start, days: old.days }]).filter((s) => s.from < today), { from: today, days }];
     }
+    const projectId = f.elements.project?.value || null;
+    const proj = projectById(projectId);
     const item = {
       ...(old || { id: uid(), start: today, end: null, pauses: [] }),
       kind,
       name: f.elements.name.value.trim(),
-      goalId: f.elements.goal.value || null,
+      projectId,
+      goalId: proj ? proj.goalId : f.elements.goal.value || null,
       days: kind === 'habit' ? days : [],
       schedule,
       date: kind === 'event' ? f.elements.date.value : undefined,
@@ -2046,6 +2498,54 @@ const forms = {
     if (!name) { f.elements.name.focus(); return; }
     commit(upsertGoal(state, { id: id || uid(), name, color: f.elements.color.value, deadline: f.elements.deadline.value || null }));
     closeSheet();
+  },
+  project: (f) => {
+    const id = f.dataset.id;
+    const old = projectById(id);
+    const name = f.elements.name.value.trim();
+    if (!name) { f.elements.name.focus(); return; }
+    const links = {};
+    for (const k of ['repo', 'obsidian', 'claude']) {
+      const v = f.elements[k].value.trim();
+      if (v) links[k] = v;
+    }
+    commit(upsertProject(state, { ...(old || { id: uid(), created: today }), name, goalId: f.elements.goal.value || null, links }));
+    closeSheet();
+    toast(old ? 'Guardado.' : 'Proyecto creado. Añádele hitos y tareas.');
+  },
+  milestone: (f) => {
+    const id = f.dataset.id;
+    const old = (state.milestones || []).find((m) => m.id === id);
+    const name = f.elements.name.value.trim();
+    if (!name) { f.elements.name.focus(); return; }
+    commit(upsertMilestone(state, { ...(old || { id: uid(), projectId: f.dataset.project, done: null }), name, date: f.elements.date.value || null }));
+    closeSheet();
+  },
+  win: (f) => {
+    const text = f.elements.text.value.trim();
+    if (!text) { f.elements.text.focus(); return; }
+    commit(addWin(state, { date: f.dataset.day, text, projectId: f.elements.project?.value || null, source: 'manual' }));
+    closeSheet();
+    toast('Logro apuntado.');
+  },
+  money: (f) => {
+    const id = f.dataset.id;
+    const old = (state.money || []).find((m) => m.id === id);
+    const kind = f.elements.kind.value;
+    const amount = parseAmount(f.elements.amount.value);
+    if (!amount) { f.elements.amount.focus(); toast('Escribe un importe, por ejemplo 2,40.'); return; }
+    const date = f.elements.date.value || today;
+    commit(upsertMoney(state, {
+      ...(old || { id: uid(), at: new Date().toISOString(), via: 'manual' }),
+      kind, amount, date,
+      category: f.elements[`cat_${kind}`].value,
+      note: f.elements.note.value.trim().slice(0, 80),
+      projectId: f.elements.project?.value || null,
+    }));
+    ui.finMonth = monthOf(date);
+    ui.finKind = kind;
+    closeSheet();
+    toast(old ? 'Guardado.' : `${kind === 'gasto' ? 'Gasto' : 'Ingreso'} apuntado: ${fmtMoney(amount, kind)}.`);
   },
   qty: (f) => {
     const { id, day } = f.dataset;

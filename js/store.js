@@ -11,6 +11,10 @@ export function emptyState() {
     logs: {},
     breaks: [],
     notes: {},
+    projects: [],
+    milestones: [],
+    wins: [],
+    money: [],
     settings: { onboarded: false, reminder: null, closeReminder: null },
   };
 }
@@ -27,13 +31,20 @@ export function normalize(raw) {
   return {
     version: 1,
     goals: Array.isArray(raw.goals) ? raw.goals : [],
-    items: Array.isArray(raw.items) ? raw.items.map((it) => ({ pauses: [], end: null, target: null, unit: '', goalId: null, ...it })) : [],
+    items: Array.isArray(raw.items) ? raw.items.map((it) => ({ pauses: [], end: null, target: null, unit: '', goalId: null, projectId: null, ...it })) : [],
     logs: raw.logs && typeof raw.logs === 'object' ? raw.logs : {},
     notes: cleanNotes(raw.notes),
     breaks: Array.isArray(raw.breaks) ? raw.breaks.filter((b) => b && typeof b.from === 'string') : [],
+    projects: list(raw.projects, (p) => typeof p.name === 'string').map((p) => ({ goalId: null, links: {}, archived: false, ...p })),
+    milestones: list(raw.milestones, (m) => typeof m.name === 'string' && typeof m.projectId === 'string').map((m) => ({ date: null, done: null, ...m })),
+    wins: list(raw.wins, (w) => DAY.test(w.date) && typeof w.text === 'string').map((w) => ({ projectId: null, source: 'manual', ...w })),
+    money: list(raw.money, (m) => DAY.test(m.date) && (m.kind === 'gasto' || m.kind === 'ingreso') && Number.isInteger(m.amount) && m.amount > 0)
+      .map((m) => ({ category: 'Otros', note: '', projectId: null, via: 'manual', ...m })),
     settings: { ...base.settings, ...(raw.settings || {}) },
   };
 }
+
+const list = (raw, ok) => (Array.isArray(raw) ? raw.filter((x) => x && typeof x === 'object' && typeof x.id === 'string' && ok(x)) : []);
 
 export const NOTE_MAX = 280;
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
@@ -100,7 +111,69 @@ export function deleteGoal(state, goalId) {
     ...state,
     goals: state.goals.filter((g) => g.id !== goalId),
     items: state.items.map((it) => (it.goalId === goalId ? { ...it, goalId: null } : it)),
+    projects: (state.projects || []).map((p) => (p.goalId === goalId ? { ...p, goalId: null } : p)),
   };
+}
+
+// ——— Proyectos, hitos, logros y dinero ———
+
+const upsert = (arr, x) => (arr.some((y) => y.id === x.id) ? arr.map((y) => (y.id === x.id ? x : y)) : [...arr, x]);
+
+export function upsertProject(state, project) {
+  const p = { links: {}, archived: false, goalId: null, ...project };
+  // Las tareas del proyecto siguen al objetivo del proyecto.
+  const items = state.items.map((it) => (it.projectId === p.id ? { ...it, goalId: p.goalId } : it));
+  return { ...state, items, projects: upsert(state.projects || [], p) };
+}
+
+/** Borra un proyecto: sus hitos se van; tareas, logros y movimientos se quedan sin proyecto. */
+export function deleteProject(state, id) {
+  const unlink = (x) => (x.projectId === id ? { ...x, projectId: null } : x);
+  return {
+    ...state,
+    projects: (state.projects || []).filter((p) => p.id !== id),
+    milestones: (state.milestones || []).filter((m) => m.projectId !== id),
+    items: state.items.map(unlink),
+    wins: (state.wins || []).map(unlink),
+    money: (state.money || []).map(unlink),
+  };
+}
+
+export function upsertMilestone(state, m) {
+  return { ...state, milestones: upsert(state.milestones || [], { date: null, done: null, ...m }) };
+}
+
+/** Cierra un hito con la fecha de hoy, o lo vuelve a abrir. */
+export function toggleMilestone(state, id, today = todayKey()) {
+  return { ...state, milestones: (state.milestones || []).map((m) => (m.id === id ? { ...m, done: m.done ? null : today } : m)) };
+}
+
+export function deleteMilestone(state, id) {
+  return { ...state, milestones: (state.milestones || []).filter((m) => m.id !== id) };
+}
+
+export const WIN_MAX = 140;
+export const WIN_SOURCES = { manual: 'A mano', ia: 'Agente de Entropía', 'claude-code': 'Claude Code', chatgpt: 'ChatGPT', github: 'GitHub' };
+
+/** Un logro: algo que ya pasó, programado o no. No cambia el color del día. */
+export function addWin(state, { date, text, projectId = null, source = 'manual' }) {
+  const t = String(text || '').trim().slice(0, WIN_MAX);
+  if (!t || !DAY.test(date || '')) return state;
+  const win = { id: uid(), date, text: t, projectId: projectId || null, source: WIN_SOURCES[source] ? source : 'manual', at: new Date().toISOString() };
+  return { ...state, wins: [...(state.wins || []), win] };
+}
+
+export function deleteWin(state, id) {
+  return { ...state, wins: (state.wins || []).filter((w) => w.id !== id) };
+}
+
+/** Gasto o ingreso. amount en céntimos, siempre positivo. */
+export function upsertMoney(state, m) {
+  return { ...state, money: upsert(state.money || [], { category: 'Otros', note: '', projectId: null, via: 'manual', ...m }) };
+}
+
+export function deleteMoney(state, id) {
+  return { ...state, money: (state.money || []).filter((m) => m.id !== id) };
 }
 
 export function upsertItem(state, item) {

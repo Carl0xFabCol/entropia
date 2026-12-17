@@ -2,11 +2,12 @@
 // sus propuestas. Nada cambia sin que lo confirmes: las herramientas que modifican algo
 // solo crean una propuesta que aparece en el chat con «Aplicar» y «Descartar».
 import { addDays, longDate, range, weekday, WEEKDAYS } from './dates.js';
-import { dayStats, daysOn, progress, itemsForDay, canEdit, GOAL_COLORS, yearStats } from './logic.js';
+import { dayStats, daysOn, progress, itemsForDay, canEdit, GOAL_COLORS, yearStats, winsOn } from './logic.js';
 import {
   uid, upsertGoal, upsertItem, removeItem, togglePause, isPausedNow, pauseEnd, startBreak, endBreak,
-  currentBreak, setLog, setNote, NOTE_MAX,
+  currentBreak, setLog, setNote, NOTE_MAX, upsertProject, upsertMilestone, toggleMilestone, addWin, upsertMoney, WIN_MAX,
 } from './store.js';
+import { CATEGORIES, fmtMoney, parseAmount, matchCategory, monthSummary, addMonths } from './money.js';
 import { adapters } from './ai-providers.js';
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
@@ -104,6 +105,42 @@ export const TOOLS = [
       aviso_cierre: str('Hora HH:MM del aviso de cierre del día; cadena vacía para quitarlo'),
     }),
   },
+  {
+    name: 'registrar_logro',
+    description: 'Apunta un logro: algo que la persona ya ha conseguido hoy o ayer, programado o no (un commit, una llamada, una versión publicada). No cambia el color del día; el mapa lo marca con un punto.',
+    parameters: obj({
+      texto: str(`Qué se consiguió, en pasado y breve (máx. ${WIN_MAX} caracteres)`),
+      proyecto: str('Opcional: id o nombre del proyecto'),
+      dia: { type: 'string', enum: ['hoy', 'ayer'] },
+    }, ['texto']),
+  },
+  {
+    name: 'crear_proyecto',
+    description: 'Propone crear un proyecto (dentro de un objetivo). Un proyecto tiene hitos, tareas y logros.',
+    parameters: obj({ nombre: str('Nombre corto'), objetivo: str('Opcional: id o nombre del objetivo. Si no existe se creará.'), repo: str('Opcional: URL del repositorio') }, ['nombre']),
+  },
+  {
+    name: 'crear_hito',
+    description: 'Propone crear un hito en un proyecto: un resultado concreto con fecha opcional.',
+    parameters: obj({ proyecto: str('id o nombre del proyecto'), nombre: str('El hito, p. ej. «Publicar la v1»'), fecha: str('Opcional, YYYY-MM-DD') }, ['proyecto', 'nombre']),
+  },
+  {
+    name: 'cerrar_hito',
+    description: 'Marca un hito como conseguido hoy (o lo vuelve a abrir si ya estaba cerrado).',
+    parameters: obj({ id: str('id del hito') }, ['id']),
+  },
+  {
+    name: 'apuntar_movimiento',
+    description: `Apunta un gasto o un ingreso en Finanzas. Úsala en cuanto la persona diga que ha gastado, pagado, cobrado o ingresado algo; si dice varios, llama una vez por cada uno. Categorías de gasto: ${CATEGORIES.gasto.join(', ')}. Categorías de ingreso: ${CATEGORIES.ingreso.join(', ')}.`,
+    parameters: obj({
+      tipo: { type: 'string', enum: ['gasto', 'ingreso'] },
+      importe: { type: 'number', description: 'Importe en euros, positivo, p. ej. 2.4' },
+      categoria: str('Una de las categorías de su tipo'),
+      concepto: str('Concepto corto, p. ej. «Café» o «Web para cliente»'),
+      proyecto: str('Opcional: id o nombre del proyecto al que pertenece (sobre todo para ingresos de trabajo)'),
+      fecha: str('Opcional, YYYY-MM-DD; por defecto hoy'),
+    }, ['tipo', 'importe', 'categoria']),
+  },
 ];
 
 /** Memoria a largo plazo: se guarda al momento, fuera de los datos de la app. */
@@ -137,9 +174,30 @@ export const READ_TOOLS = [
     description: 'Ficha completa de una tarea (hábito o evento): calendario, pausas, meta y sus marcas de los últimos 14 días. Solo lectura.',
     parameters: obj({ id: str('id de la tarea') }, ['id']),
   },
+  {
+    name: 'leer_finanzas',
+    description: 'Resumen de un mes de Finanzas: ingresos, gastos, balance, reparto por categoría y los movimientos. Úsala antes de responder sobre dinero. Solo lectura.',
+    parameters: obj({ mes: str('Opcional, YYYY-MM; por defecto el mes actual') }),
+  },
 ];
 
-export const READ_ONLY = new Set(['leer_dias', 'leer_progreso', 'leer_tarea']);
+export const READ_ONLY = new Set(['leer_dias', 'leer_progreso', 'leer_tarea', 'leer_finanzas']);
+
+/** Resumen de un mes de dinero para la herramienta leer_finanzas. */
+export function readMoney(state, mes, today) {
+  const ym = /^\d{4}-\d{2}$/.test(mes || '') ? mes : today.slice(0, 7);
+  const s = monthSummary(state, ym);
+  const prev = monthSummary(state, addMonths(ym, -1));
+  const cats = (list) => list.map((c) => `${c.name}: ${fmtMoney(c.total)}`);
+  return {
+    mes: ym,
+    ingresos: fmtMoney(s.ingresos), gastos: fmtMoney(s.gastos), balance: fmtMoney(s.balance),
+    mes_anterior: { ingresos: fmtMoney(prev.ingresos), gastos: fmtMoney(prev.gastos), gastos_por_categoria: cats(prev.cats.gasto) },
+    gastos_por_categoria: cats(s.cats.gasto),
+    ingresos_por_categoria: cats(s.cats.ingreso),
+    movimientos: s.list.slice(0, 60).map((m) => `${m.date} · ${m.kind} ${fmtMoney(m.amount)} · ${m.category}${m.note ? ` · ${m.note}` : ''}`),
+  };
+}
 
 // ——— Contexto ———
 function itemLine(state, it, today) {
@@ -154,10 +212,25 @@ function itemLine(state, it, today) {
   return `- ${bits.join(' · ')}`;
 }
 
+/** Proyectos activos con sus hitos abiertos, para el contexto. */
+function projectLines(state) {
+  const ps = (state.projects || []).filter((p) => !p.archived);
+  if (!ps.length) return [];
+  const out = ['', '## Proyectos (los ingresos y logros pueden ir a uno)'];
+  for (const p of ps) {
+    out.push(`- ${p.id} · «${p.name}»${p.goalId ? ` · obj ${p.goalId}` : ''}`);
+    for (const m of (state.milestones || []).filter((x) => x.projectId === p.id && !x.done)) {
+      out.push(`  - hito ${m.id} · «${m.name}»${m.date ? ` · para ${m.date}` : ''}`);
+    }
+  }
+  return out;
+}
+
 function dayLine(state, key, today) {
   const st = dayStats(state, key, today);
   const name = `${key} (${WEEKDAYS[weekday(key)]})`;
-  const note = state.notes?.[key] ? ` · nota: «${state.notes[key]}»` : '';
+  const wins = winsOn(state, key);
+  const note = (state.notes?.[key] ? ` · nota: «${state.notes[key]}»` : '') + (wins.length ? ` · logros: ${wins.map((w) => `«${w.text}»`).join(', ')}` : '');
   if (st.kind === 'rest' || st.kind === 'none') return `${name}: ${st.brk ? 'vacaciones' : 'nada programado'}${note}`;
   const parts = st.items.map((it) => {
     const v = st.log[it.id];
@@ -198,6 +271,7 @@ export function buildBaseContext(state, today) {
     ...(visible.length ? visible.map(item) : ['(ninguna)']),
   ];
   if (hidden) lines.push(`(${hidden} más entre eventos pasados y archivadas; consúltalas con leer_dias o leer_tarea si salen.)`);
+  lines.push(...projectLines(state));
   lines.push('', '## Hoy y ayer', dayLine(state, today, today), dayLine(state, addDays(today, -1), today));
   if (brk) lines.push('', `Vacaciones: del ${brk.from} ${brk.to ? `al ${brk.to}` : 'sin fecha de vuelta'}.`);
   lines.push('', `Ajustes: tema ${s.theme === 'light' ? 'claro' : 'oscuro'} · recordatorio ${s.reminder || 'no'} · aviso de cierre ${s.closeReminder || 'no'}`);
@@ -290,6 +364,7 @@ export function buildContext(state, today, days = 30) {
     ...(active.length ? active.map((it) => itemLine(state, it, today)) : ['(ninguno)']),
   ];
   if (archived.length) lines.push('', '## Archivados (siguen contando en el pasado)', ...archived.map((it) => itemLine(state, it, today)));
+  lines.push(...projectLines(state));
   lines.push('', '## Vacaciones', brk ? `Del ${brk.from} ${brk.to ? `al ${brk.to}` : 'sin fecha de vuelta'}.` : 'Ninguna en curso ni programada.');
   lines.push('', '## Ajustes', `Tema ${s.theme === 'light' ? 'claro' : 'oscuro'} · recordatorio ${s.reminder || 'desactivado'} · aviso de cierre ${s.closeReminder || 'desactivado'}`);
   lines.push('', `## Este año: ${ys.perfect} días al 100 %, media ${ys.avg === null ? '—' : pct(ys.avg)}, ${ys.lit} días con algo hecho.`);
@@ -302,7 +377,7 @@ export function buildContext(state, today, days = 30) {
 
 // ——— Confirmación ———
 /** Cambios pequeños y fáciles de deshacer: con el modo por defecto se aplican al momento. */
-export const QUICK = new Set(['cambiar_ajustes', 'marcar_tarea', 'escribir_nota']);
+export const QUICK = new Set(['cambiar_ajustes', 'marcar_tarea', 'escribir_nota', 'registrar_logro', 'apuntar_movimiento', 'cerrar_hito']);
 export const CONFIRM_MODES = {
   importantes: 'Solo los cambios importantes',
   todo: 'Todos los cambios',
@@ -334,9 +409,9 @@ export function systemPrompt(state, today, mode = 'importantes', chat = [], memo
     ? '- Los cambios se aplican en cuanto llamas a la herramienta. Di que ya está hecho; la persona puede deshacerlo con un botón.'
     : mode === 'todo'
       ? '- Cada herramienta muestra en este mismo chat, bajo tu mensaje, una tarjeta con los botones «Aplicar» y «Descartar». Di que lo has propuesto y que puede aplicarlo con el botón de la tarjeta.'
-      : '- Cambiar ajustes, marcar tareas y escribir la nota se aplican al momento (di que ya está hecho; se puede deshacer con un botón). El resto de herramientas muestran en este mismo chat, bajo tu mensaje, una tarjeta con «Aplicar» y «Descartar»: di que lo has propuesto.';
+      : '- Cambiar ajustes, marcar tareas, escribir la nota, apuntar logros, cerrar hitos y apuntar gastos o ingresos se aplican al momento (di que ya está hecho; se puede deshacer con un botón). El resto de herramientas muestran en este mismo chat, bajo tu mensaje, una tarjeta con «Aplicar» y «Descartar»: di que lo has propuesto.';
   const log = actionsLog(chat);
-  return `Eres el asistente de Entropía, una app de hábitos que pinta cada día como una casilla según cuánto se cumplió de lo programado (estilo calendario de contribuciones). Ayudas a la persona a crear y ajustar hábitos y eventos, a entender su progreso y a mantener la constancia sin culpa: un día sin nada programado es descanso, no fallo.
+  return `Eres el asistente de Entropía, una app de hábitos que pinta cada día como una casilla según cuánto se cumplió de lo programado (estilo calendario de contribuciones). Ayudas a la persona a crear y ajustar hábitos y eventos, a entender su progreso y a mantener la constancia sin culpa: un día sin nada programado es descanso, no fallo. También lleva proyectos (con hitos y logros) y sus finanzas: cuando cuente que ha gastado o cobrado algo, apúntalo con apuntar_movimiento; cuando cuente algo que ha conseguido, apúntalo con registrar_logro.
 
 Reglas:
 - Responde en español, breve, cálido y concreto. Sin sermones.
@@ -491,6 +566,42 @@ export function describe(state, name, a = {}, today) {
       if (!t) return { error: 'La nota está vacía.' };
       return { title: `Nota de ${a.dia === 'ayer' ? 'ayer' : 'hoy'}`, lines: [`«${t.slice(0, NOTE_MAX)}»`] };
     }
+    case 'registrar_logro': {
+      const t = String(a.texto || '').trim();
+      if (!t) return { error: 'Falta el texto del logro.' };
+      const pr = resolveProject(state, a.proyecto);
+      if (pr.error) return pr;
+      return { title: `Logro de ${a.dia === 'ayer' ? 'ayer' : 'hoy'}`, lines: [`«${t.slice(0, WIN_MAX)}»`, pr.project ? `Proyecto «${pr.project.name}»` : null].filter(Boolean) };
+    }
+    case 'crear_proyecto': {
+      if (!String(a.nombre || '').trim()) return { error: 'Falta el nombre.' };
+      return { title: `Nuevo proyecto «${String(a.nombre).trim().slice(0, 60)}»`, lines: [cap(goalText(resolveGoal(state, a.objetivo))), a.repo ? `Repositorio: ${a.repo}` : null].filter(Boolean) };
+    }
+    case 'crear_hito': {
+      const pr = resolveProject(state, a.proyecto);
+      if (pr.error || !pr.project) return { error: pr.error || 'Falta el proyecto.' };
+      if (!String(a.nombre || '').trim()) return { error: 'Falta el nombre del hito.' };
+      if (a.fecha && !DATE.test(a.fecha)) return { error: 'fecha debe ser YYYY-MM-DD.' };
+      return { title: `Nuevo hito «${String(a.nombre).trim().slice(0, 80)}»`, lines: [`Proyecto «${pr.project.name}»`, a.fecha ? `Para el ${longDate(a.fecha)}` : null].filter(Boolean) };
+    }
+    case 'cerrar_hito': {
+      const m = (state.milestones || []).find((x) => x.id === a.id);
+      if (!m) return { error: `No existe un hito con id ${a.id}.` };
+      return { title: m.done ? `Reabrir el hito «${m.name}»` : `Hito conseguido: «${m.name}»`, lines: [] };
+    }
+    case 'apuntar_movimiento': {
+      if (a.tipo !== 'gasto' && a.tipo !== 'ingreso') return { error: 'tipo debe ser gasto o ingreso.' };
+      const amount = parseAmount(a.importe);
+      if (!amount) return { error: 'importe debe ser un número positivo en euros.' };
+      if (a.fecha && (!DATE.test(a.fecha) || a.fecha > today)) return { error: 'fecha debe ser YYYY-MM-DD y no futura.' };
+      const pr = resolveProject(state, a.proyecto);
+      if (pr.error) return pr;
+      const cat = matchCategory(a.tipo, a.categoria);
+      return {
+        title: `${a.tipo === 'gasto' ? 'Gasto' : 'Ingreso'}: ${fmtMoney(amount, a.tipo)}`,
+        lines: [[cat, String(a.concepto || '').trim() || null].filter(Boolean).join(' · '), pr.project ? `Proyecto «${pr.project.name}»` : null, a.fecha && a.fecha !== today ? longDate(a.fecha) : null].filter(Boolean),
+      };
+    }
     case 'cambiar_ajustes': {
       const lines = [];
       if (a.tema) lines.push(`Tema ${a.tema === 'claro' ? 'claro' : 'oscuro'}`);
@@ -505,6 +616,16 @@ export function describe(state, name, a = {}, today) {
     default:
       return { error: `Herramienta desconocida: ${name}.` };
   }
+}
+
+/** Proyecto por id o nombre. Sin referencia: ninguno. Referencia que no existe: error. */
+function resolveProject(state, ref) {
+  const r = String(ref ?? '').trim();
+  if (!r) return { project: null };
+  const ps = state.projects || [];
+  const p = ps.find((x) => x.id === r) || ps.find((x) => x.name.toLowerCase() === r.toLowerCase())
+    || ps.find((x) => x.name.toLowerCase().includes(r.toLowerCase()));
+  return p ? { project: p } : { error: `No hay ningún proyecto «${r}». Proyectos: ${ps.map((x) => x.name).join(', ') || 'ninguno'}.` };
 }
 
 function withGoal(state, ref) {
@@ -585,6 +706,30 @@ export function apply(state, name, a = {}, today) {
     }
     case 'escribir_nota':
       return { state: setNote(state, dayKey(a.dia, today), a.texto), msg: 'Nota guardada.' };
+    case 'registrar_logro': {
+      const date = dayKey(a.dia, today);
+      return { state: addWin(state, { date, text: a.texto, projectId: resolveProject(state, a.proyecto).project?.id || null, source: 'ia' }), msg: 'Logro apuntado.', day: date };
+    }
+    case 'crear_proyecto': {
+      const g = withGoal(state, a.objetivo);
+      const repo = /^https?:\/\//.test(a.repo || '') ? a.repo : null;
+      return { state: upsertProject(g.state, { id: uid(), name: String(a.nombre).trim().slice(0, 60), goalId: g.goalId ?? null, links: repo ? { repo } : {}, created: today }), msg: 'Proyecto creado.' };
+    }
+    case 'crear_hito': {
+      const pr = resolveProject(state, a.proyecto);
+      return { state: upsertMilestone(state, { id: uid(), projectId: pr.project.id, name: String(a.nombre).trim().slice(0, 80), date: a.fecha || null, done: null }), msg: 'Hito creado.' };
+    }
+    case 'cerrar_hito':
+      return { state: toggleMilestone(state, a.id, today), msg: 'Hito actualizado.' };
+    case 'apuntar_movimiento': {
+      const amount = parseAmount(a.importe);
+      const m = {
+        id: uid(), kind: a.tipo, amount, date: a.fecha || today, category: matchCategory(a.tipo, a.categoria),
+        note: String(a.concepto || '').trim().slice(0, 80), projectId: resolveProject(state, a.proyecto).project?.id || null,
+        via: 'ia', at: new Date().toISOString(),
+      };
+      return { state: upsertMoney(state, m), msg: `${a.tipo === 'gasto' ? 'Gasto' : 'Ingreso'} apuntado.` };
+    }
     case 'cambiar_ajustes': {
       const s = { ...state.settings };
       if (a.tema) s.theme = a.tema === 'claro' ? 'light' : 'dark';
@@ -675,6 +820,7 @@ export async function runAgent({ provider, key, model, state, today, chat, signa
       if (c.name === 'leer_dias') return { ...c, result: readDays(cur, c.args.desde, c.args.hasta, today) };
       if (c.name === 'leer_progreso') return { ...c, result: readProgress(cur, c.args || {}, today) };
       if (c.name === 'leer_tarea') return { ...c, result: readItem(cur, c.args?.id, today) };
+      if (c.name === 'leer_finanzas') return { ...c, result: readMoney(cur, c.args?.mes, today) };
       if (memory && c.name === 'recordar') {
         const r = memory.remember(c.args?.texto);
         if (r?.error) return { ...c, result: { error: r.error } };
@@ -712,10 +858,11 @@ export async function runAgent({ provider, key, model, state, today, chat, signa
 // marcas y notas concretas), para poder deshacerlo sin pisar lo que pasó después.
 const byId = (list) => new Map((list || []).map((x) => [x.id, x]));
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+const LISTS = ['items', 'goals', 'projects', 'milestones', 'wins', 'money'];
 
 export function diffPatch(before, after) {
-  const patch = { items: {}, goals: {}, settings: {}, logs: {}, notes: {} };
-  for (const kind of ['items', 'goals']) {
+  const patch = { items: {}, goals: {}, projects: {}, milestones: {}, wins: {}, money: {}, settings: {}, logs: {}, notes: {} };
+  for (const kind of LISTS) {
     const b = byId(before[kind]); const a = byId(after[kind]);
     for (const id of new Set([...b.keys(), ...a.keys()])) if (!same(b.get(id), a.get(id))) patch[kind][id] = b.get(id) ?? null;
   }
@@ -735,7 +882,7 @@ export function diffPatch(before, after) {
 
 export function applyPatch(state, patch) {
   let next = { ...state };
-  for (const kind of ['items', 'goals']) {
+  for (const kind of LISTS) {
     const entries = Object.entries(patch[kind] || {});
     if (!entries.length) continue;
     const map = byId(next[kind]);
