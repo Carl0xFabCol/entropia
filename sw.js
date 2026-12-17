@@ -12,6 +12,7 @@ const SHELL = [
   'js/store.js',
   'js/icons.js',
   'js/reminders.js',
+  'js/backup.js',
   'fonts/inter.woff2',
   'fonts/space-grotesk.woff2',
   'icons/icon.svg',

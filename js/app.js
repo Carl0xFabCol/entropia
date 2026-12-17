@@ -11,6 +11,7 @@ import {
 } from './store.js';
 import { icons } from './icons.js';
 import * as reminders from './reminders.js';
+import { makeBackup, backupFileName, readBackup, summarize, isEmpty } from './backup.js';
 
 // ——— Estado ———
 let state = load();
@@ -25,6 +26,9 @@ const ui = {
   confirmWipe: false,
   installEvent: null,
 };
+
+// Estado de antes de la última restauración, para poder deshacerla.
+const UNDO_KEY = 'entropia:antes-de-restaurar';
 
 const app = document.getElementById('app');
 const sheetRoot = document.getElementById('sheet');
@@ -411,7 +415,11 @@ function viewOnboarding() {
         <p class="lead">Cada casilla es un día que va a pasar igual. Marca tus pequeños logros y mira cómo se enciende tu año.</p>
       </div>
       <div class="months" aria-hidden="true">${months}</div>
-      <button type="button" class="btn primary block" data-act="onb-next">Empezar</button>
+      <div class="stack">
+        <button type="button" class="btn primary block" data-act="onb-next">Empezar</button>
+        <label class="btn ghost block" for="import-file-onb">Ya uso Entropía: restaurar una copia</label>
+        <input id="import-file-onb" type="file" accept=".json,application/json,text/plain" class="sr-only" data-import>
+      </div>
     </main>`;
   }
   if (o.step === 1) {
@@ -624,24 +632,64 @@ function sheetSettings() {
   </form>
   <div class="stack" style="margin-top:24px">
     <h3 class="section-title">Tus datos</h3>
-    <p class="hint">Todo se guarda solo en este dispositivo. Exporta una copia de vez en cuando.</p>
-    <div class="row">
-      <button type="button" class="btn" data-act="export-json">Copia JSON</button>
-      <button type="button" class="btn" data-act="export-csv">Exportar CSV</button>
-    </div>
-    <label class="btn block" for="import-file">Importar copia JSON</label>
-    <input id="import-file" type="file" accept="application/json,.json" class="sr-only" data-import>
+    <p class="hint">Todo se guarda solo en este dispositivo. La copia es un archivo con todos tus objetivos, hábitos, días y ajustes: guárdala en la nube o envíatela, y restáurala en otro dispositivo para seguir donde lo dejaste.</p>
+    <p class="hint">${lastBackupText()}</p>
+    <button type="button" class="btn primary block" data-act="export-json">Guardar copia de seguridad</button>
+    <label class="btn block" for="import-file">Restaurar una copia</label>
+    <input id="import-file" type="file" accept=".json,application/json,text/plain" class="sr-only" data-import>
+    ${hasUndo() ? '<button type="button" class="btn ghost block" data-act="undo-restore">Deshacer la última restauración</button>' : ''}
+    <button type="button" class="btn block" data-act="export-csv">Exportar CSV (para hojas de cálculo)</button>
     ${ui.installEvent ? '<button type="button" class="btn block" data-act="install">Instalar Entropía</button>' : ''}
     ${iosHint ? '<p class="hint">Para instalarla en iPhone: botón Compartir y luego «Añadir a pantalla de inicio».</p>' : ''}
     <button type="button" class="btn danger block" data-act="wipe">${ui.confirmWipe === 'all' ? 'Toca otra vez para borrar todo' : 'Borrar todos los datos'}</button>
-    <p class="hint" style="text-align:center">Entropía 0.1 · datos locales</p>
+    <p class="hint" style="text-align:center">Entropía 0.2 · datos locales</p>
+  </div>`;
+}
+
+function lastBackupText() {
+  const last = state.settings.lastBackup;
+  if (!last) return 'Aún no has guardado ninguna copia.';
+  const days = Math.round((fromKey(today) - fromKey(last)) / 864e5);
+  const when = days <= 0 ? 'hoy' : days === 1 ? 'ayer' : `hace ${days} días`;
+  return `Última copia: ${when}${days >= 30 ? '. Conviene guardar otra.' : '.'}`;
+}
+
+function hasUndo() {
+  try { return !!localStorage.getItem(UNDO_KEY); } catch { return false; }
+}
+
+const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+function summaryList(st) {
+  const s = summarize(st);
+  const range = s.from ? (s.from === s.to ? ` (${shortDate(s.from)})` : ` (del ${shortDate(s.from)} al ${shortDate(s.to)})`) : '';
+  return `<ul class="hint backup-sum">
+    <li>${plural(s.goals, 'objetivo', 'objetivos')}</li>
+    <li>${plural(s.habits, 'hábito activo', 'hábitos activos')}${s.events ? ` y ${plural(s.events, 'evento', 'eventos')}` : ''}</li>
+    <li>${plural(s.days, 'día con marcas', 'días con marcas')}${range}</li>
+  </ul>`;
+}
+
+function sheetRestore(sh) {
+  const when = sh.exportedAt ? new Date(sh.exportedAt) : null;
+  const whenText = when && !isNaN(when) ? ` guardada el ${when.toLocaleDateString('es-ES', { day: 'numeric', month: 'long', year: 'numeric' })} a las ${when.toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' })}` : '';
+  const replacing = !isEmpty(state) && state.settings.onboarded;
+  return `
+  <h2 id="sheet-title">Restaurar copia</h2>
+  <div class="stack">
+    <p class="hint">Copia${esc(whenText)}. Contiene:</p>
+    ${summaryList(sh.pending)}
+    ${replacing ? `<p class="hint"><strong>Sustituirá todo lo que hay ahora en este dispositivo</strong>:</p>${summaryList(state)}<p class="hint">Si te equivocas, podrás deshacerlo desde Ajustes.</p>` : ''}
+    <div class="actions">
+      <button type="button" class="btn primary block" data-act="restore-confirm">Restaurar</button>
+      <button type="button" class="btn ghost block" data-act="restore-cancel">Cancelar</button>
+    </div>
   </div>`;
 }
 
 function renderSheet() {
   const s = ui.sheet;
   if (!s) { sheetRoot.innerHTML = ''; return; }
-  const body = { item: sheetItem, goal: sheetGoal, qty: sheetQty, settings: sheetSettings }[s.type](s);
+  const body = { item: sheetItem, goal: sheetGoal, qty: sheetQty, settings: sheetSettings, restore: sheetRestore }[s.type](s);
   const wasOpen = !!sheetRoot.firstElementChild;
   sheetRoot.innerHTML = `
     <div class="sheet-backdrop" data-act="close-sheet" style="${wasOpen ? 'animation:none' : ''}">
@@ -690,6 +738,21 @@ function markWithCelebration(key, mutate) {
     toast(key === today ? 'Día completo. Tu casilla brilla.' : 'Ayer queda completo.');
   }
   commit(next);
+}
+
+/** En móvil abre el menú de compartir (Drive, iCloud, WhatsApp, correo…); si no, descarga. */
+async function shareOrDownload(name, text, type) {
+  const file = typeof File === 'function' ? new File([text], name, { type }) : null;
+  if (file && matchMedia('(pointer: coarse)').matches && navigator.canShare?.({ files: [file] })) {
+    try {
+      await navigator.share({ files: [file], title: 'Copia de Entropía' });
+      return true;
+    } catch (err) {
+      if (err?.name === 'AbortError') return false;
+    }
+  }
+  download(name, text, type);
+  return true;
 }
 
 function download(name, text, type) {
@@ -768,12 +831,38 @@ const actions = {
   'map-goal': (el) => { ui.mapGoal = el.dataset.id || null; render(); },
   'map-sel': (el) => { ui.mapSel = el.dataset.day; render(); },
   'map-year': (el) => { ui.mapYear += Number(el.dataset.delta); render(); },
-  'export-json': () => download(`entropia-${today}.json`, JSON.stringify(state, null, 2), 'application/json'),
+  'export-json': async () => {
+    const withDate = { ...state, settings: { ...state.settings, lastBackup: today } };
+    const text = JSON.stringify(makeBackup(withDate), null, 2);
+    if (!(await shareOrDownload(backupFileName(today), text, 'application/json'))) return;
+    commit(withDate);
+    toast('Copia guardada. Guárdala fuera de este dispositivo.');
+  },
+  'restore-cancel': () => { if (state.settings.onboarded) openSheet({ type: 'settings' }); else closeSheet(); },
+  'restore-confirm': () => {
+    const sh = ui.sheet;
+    if (sh?.type !== 'restore') return;
+    if (!isEmpty(state)) {
+      try { localStorage.setItem(UNDO_KEY, JSON.stringify(state)); } catch { /* sin espacio: se restaura igual */ }
+    }
+    applyState(sh.pending);
+    closeSheet();
+    toast('Copia restaurada. Todo sigue donde lo dejaste.');
+  },
+  'undo-restore': () => {
+    let prev = null;
+    try { prev = JSON.parse(localStorage.getItem(UNDO_KEY)); localStorage.removeItem(UNDO_KEY); } catch { /* nada */ }
+    if (!prev) { renderSheet(); return; }
+    applyState(normalize(prev));
+    closeSheet();
+    toast('Has vuelto a los datos de antes.');
+  },
   'export-csv': () => download(`entropia-${today}.csv`, toCSV(state), 'text/csv'),
   install: async () => { await ui.installEvent?.prompt(); ui.installEvent = null; renderSheet(); },
   wipe: () => {
     if (ui.confirmWipe !== 'all') { ui.confirmWipe = 'all'; renderSheet(); return; }
     clear();
+    try { localStorage.removeItem(UNDO_KEY); } catch { /* nada */ }
     state = emptyState();
     ui.onb.step = 0;
     closeSheet();
@@ -876,19 +965,26 @@ document.addEventListener('submit', (e) => {
 
 document.addEventListener('change', async (e) => {
   if (!e.target.matches('[data-import]')) return;
-  const file = e.target.files[0];
+  const input = e.target;
+  const file = input.files[0];
+  input.value = ''; // permite volver a elegir el mismo archivo
   if (!file) return;
-  try {
-    const data = normalize(JSON.parse(await file.text()));
-    if (!data.items.length && !data.goals.length) throw new Error('vacío');
-    data.settings.onboarded = true;
-    commit(data);
-    closeSheet();
-    toast('Copia importada.');
-  } catch {
-    toast('Ese archivo no parece una copia de Entropía.');
-  }
+  if (file.size > 20e6) { toast('Ese archivo es demasiado grande para ser una copia.'); return; }
+  const res = readBackup(await file.text());
+  if (!res.ok) { toast(res.error); return; }
+  openSheet({ type: 'restore', pending: res.state, exportedAt: res.exportedAt });
 });
+
+/** Sustituye todo el estado y deja la interfaz como recién abierta. */
+function applyState(next) {
+  ui.mapGoal = null;
+  ui.hoyDay = today;
+  ui.mapSel = today;
+  ui.mapYear = fromKey(today).getFullYear();
+  ui.onb.step = 0;
+  commit(next);
+  location.hash = '#hoy';
+}
 
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && ui.sheet) closeSheet();
