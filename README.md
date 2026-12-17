@@ -8,7 +8,11 @@ Tus días como casillas de color. Entropía muestra el progreso hacia tus objeti
 
 - **Hoy**: marca hábitos y eventos del día (o corrige ayer). Las tareas de cantidad tienen un botón **+**; mantén pulsada la tarea para escribir el número.
 - **Mapa**: el año entero en casillas, con filtro por objetivo (cada objetivo tiene su color), días al 100 %, media del año y mejor mes. Toca una casilla para ver el detalle.
-- **Objetivos**: objetivos con su mini mapa, y los hábitos y eventos que agrupan. Pausar un hábito lo saca del cálculo sin borrar su historial; se puede poner fecha de vuelta y vuelve solo.
+- **Proyectos** (antes Objetivos): objetivo > proyecto > hitos. Cada proyecto tiene enlaces (repositorio, Obsidian, Claude), hitos con fecha que se cierran con un toque, sus tareas y su actividad («Parado 19 días» a partir de 14 días sin moverse). Pausar un hábito lo saca del cálculo sin borrar su historial; se puede poner fecha de vuelta y vuelve solo.
+- **Logros**: lo que se consigue fuera de lo programado (un commit, una llamada, una versión). Se apuntan en Hoy, en un proyecto o con el agente. No cambian el color del día: el mapa los marca con un punto en el centro de la casilla. Un ingreso enlazado a un proyecto cuenta como logro suyo.
+- **Hoy** separa las tareas en Vida y Proyectos cuando hay de los dos, y muestra «Registrado hoy». El **Mapa** se filtra por Vida, Proyectos u objetivo.
+- **Semana**: qué se movió (logros e hitos por proyecto), qué se paró, y la nota de la semana y del día en Markdown para Obsidian (descarga, o guardado directo en la carpeta del vault en Chrome y Edge de escritorio: `Entropía/Semanas/AAAA-Wnn.md` y `Entropía/Días/AAAA-MM-DD.md`).
+- **Finanzas**: gastos e ingresos por mes, balance, gráfico por categoría y movimientos. Se apuntan a mano o diciéndoselo al agente («me he gastado 2,40 en un café y he cobrado 600 por la web»).
 - **Bienvenida** de menos de un minuto: objetivo, de 1 a 3 hábitos con plantillas y recordatorio.
 - **Nota del día**: una línea opcional en Hoy (hoy y ayer) que se ve al tocar ese día en el mapa; los días con nota llevan un punto. Va en la copia y en el CSV.
 - **Ajustes**: tema oscuro o claro, **vacaciones** (pausan todos los hábitos entre dos fechas, desde ayer como pronto; esos días se pintan rayados y no cuentan como fallo, los eventos sí cuentan), recordatorio diario, aviso de cierre del día, copia de seguridad (guardar y restaurar, también desde la bienvenida en un dispositivo nuevo, con opción de deshacer), exportar CSV, borrar datos.
@@ -54,6 +58,9 @@ js/app.js               pantallas y acciones
 js/logic.js             reglas: qué toca cada día, cumplimiento, niveles, resumen del año
 js/store.js             datos en localStorage y cambios sobre ellos
 js/backup.js            copia de seguridad: crear, leer y validar el archivo
+js/money.js             finanzas: importes, categorías y resumen del mes
+js/export-md.js         notas del día y de la semana en Markdown
+js/vault.js             guardar notas en una carpeta (vault de Obsidian)
 js/dates.js             fechas locales 'YYYY-MM-DD', semana de lunes a domingo
 js/reminders.js         avisos del navegador
 tests/                  pruebas con node:test

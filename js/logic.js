@@ -48,10 +48,103 @@ export function progress(item, value) {
   return value ? 1 : 0;
 }
 
+/**
+ * Filtros del mapa: null (todo), '@vida' (tareas sin proyecto), '@proyectos'
+ * (tareas de algún proyecto) o el id de un objetivo.
+ */
+export const VIDA = '@vida';
+export const PROYECTOS = '@proyectos';
+
+export function matchesFilter(it, filter) {
+  if (filter === null || filter === undefined) return true;
+  if (filter === VIDA) return !it.projectId;
+  if (filter === PROYECTOS) return !!it.projectId;
+  return it.goalId === filter;
+}
+
 export function itemsForDay(state, key, goalId = null) {
   const onBreak = !!breakOn(state, key);
-  return state.items.filter((it) => (goalId === null || it.goalId === goalId)
+  return state.items.filter((it) => matchesFilter(it, goalId)
     && !(onBreak && it.kind === 'habit') && isScheduled(it, key));
+}
+
+// ——— Logros ———
+
+/**
+ * Logros de un día: los apuntados y los cobros enlazados a un proyecto.
+ * No cambian el color del día; el mapa los marca con un punto.
+ */
+export function winsOn(state, key, filter = null) {
+  const projects = new Map((state.projects || []).map((p) => [p.id, p]));
+  const fromMoney = (state.money || [])
+    .filter((m) => m.date === key && m.kind === 'ingreso' && m.projectId)
+    .map((m) => ({ id: `money:${m.id}`, date: key, text: `Cobro: ${m.note || m.category}`, projectId: m.projectId, source: 'finanzas', at: m.at || '', moneyId: m.id, amount: m.amount }));
+  const all = [...(state.wins || []).filter((w) => w.date === key), ...fromMoney];
+  return all.filter((w) => {
+    if (filter === null || filter === undefined) return true;
+    if (filter === VIDA) return !w.projectId;
+    if (filter === PROYECTOS) return !!w.projectId;
+    return projects.get(w.projectId)?.goalId === filter;
+  }).sort((a, b) => String(a.at).localeCompare(String(b.at)));
+}
+
+/** Días con algún logro, para pintar el punto del mapa sin recorrer todo cada vez. */
+export function winDays(state, filter = null) {
+  const out = new Set();
+  const keys = new Set([...(state.wins || []).map((w) => w.date), ...(state.money || []).filter((m) => m.kind === 'ingreso' && m.projectId).map((m) => m.date)]);
+  for (const k of keys) if (winsOn(state, k, filter).length) out.add(k);
+  return out;
+}
+
+/** Último día en que un proyecto se movió: logros, hitos cerrados, tareas cumplidas o cobros. */
+export function projectLastActivity(state, projectId) {
+  let last = null;
+  const bump = (k) => { if (k && (!last || k > last)) last = k; };
+  for (const w of state.wins || []) if (w.projectId === projectId) bump(w.date);
+  for (const m of state.milestones || []) if (m.projectId === projectId) bump(m.done);
+  for (const m of state.money || []) if (m.projectId === projectId && m.kind === 'ingreso') bump(m.date);
+  const ids = new Set(state.items.filter((it) => it.projectId === projectId).map((it) => it.id));
+  if (ids.size) {
+    for (const [k, day] of Object.entries(state.logs)) {
+      if (Object.keys(day).some((id) => ids.has(id))) bump(k);
+    }
+  }
+  return last;
+}
+
+/** Días desde la última actividad, o null si nunca se movió. */
+export function daysSince(from, to) {
+  if (!from) return null;
+  return Math.round((fromKey(to) - fromKey(from)) / 864e5);
+}
+
+export const STALE_DAYS = 14;
+
+/** Resumen de una semana (de lunes a domingo) para la vista Semana y la exportación. */
+export function weekSummary(state, monday, today) {
+  const keys = range(monday, addDays(monday, 6));
+  const days = keys.map((k) => ({ ...dayStats(state, k, today), wins: winsOn(state, k) }));
+  const counted = days.filter((d) => d.kind === 'done');
+  const avg = counted.length ? counted.reduce((a, d) => a + d.pct, 0) / counted.length : null;
+  const wins = days.flatMap((d) => d.wins);
+  const closed = (state.milestones || []).filter((m) => m.done && m.done >= monday && m.done <= keys[6]);
+  const projects = (state.projects || []).filter((p) => !p.archived);
+  const moved = projects.map((p) => ({
+    project: p,
+    wins: wins.filter((w) => w.projectId === p.id),
+    milestones: closed.filter((m) => m.projectId === p.id),
+  })).filter((x) => x.wins.length || x.milestones.length)
+    .sort((a, b) => b.wins.length + b.milestones.length - a.wins.length - a.milestones.length);
+  const end = keys[6] < today ? keys[6] : today;
+  const stalled = projects.filter((p) => !moved.some((x) => x.project.id === p.id)).map((p) => {
+    const last = projectLastActivity(state, p.id);
+    return { project: p, last, days: daysSince(last || p.created || null, end) };
+  }).filter((x) => x.days !== null && x.days >= STALE_DAYS);
+  return {
+    from: monday, to: keys[6], days, avg, counted: counted.length,
+    perfect: counted.filter((d) => d.pct >= 1).length,
+    wins, closed, moved, stalled,
+  };
 }
 
 /**
@@ -152,6 +245,13 @@ export function toCSV(state) {
   }
   for (const key of Object.keys(state.notes || {}).sort()) {
     rows.push([key, state.notes[key], 'nota', '', '', '', '']);
+  }
+  const projects = new Map((state.projects || []).map((p) => [p.id, p.name]));
+  for (const w of [...(state.wins || [])].sort((a, b) => a.date.localeCompare(b.date))) {
+    rows.push([w.date, w.text, 'logro', projects.get(w.projectId) || '', '', '', '']);
+  }
+  for (const m of [...(state.money || [])].sort((a, b) => a.date.localeCompare(b.date))) {
+    rows.push([m.date, m.note || m.category, m.kind, m.category, (m.kind === 'gasto' ? -m.amount : m.amount) / 100, '', '']);
   }
   return rows.map((r) => r.map(esc).join(',')).join('\n');
 }
