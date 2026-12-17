@@ -128,3 +128,31 @@ test('agente: apuntar café y cobro, logro, hito; deshacer con parche', () => {
   const rp = apply(s, 'crear_proyecto', { nombre: 'Web de clientes', objetivo: 'Ingresos propios' }, today);
   assert.equal(rp.state.projects.at(-1).goalId, 'g1');
 });
+
+import { setCategories, assetSummary, bubbleSizes, categories as moneyCats } from '../js/money.js';
+
+test('setCategories renombra y manda lo borrado a Otros', () => {
+  const s = { settings: {}, money: [
+    { id: 'a', kind: 'gasto', amount: 100, category: 'Comida' },
+    { id: 'b', kind: 'gasto', amount: 200, category: 'Transporte' },
+  ], assets: [] };
+  const rows = moneyCats(s, 'gasto').filter(c => c.name !== 'Transporte' && c.name !== 'Otros')
+    .map(c => ({ name: c.name === 'Comida' ? 'Súper' : c.name, color: c.color, old: c.name }));
+  const n = setCategories(s, 'gasto', rows);
+  assert.equal(n.money[0].category, 'Súper');
+  assert.equal(n.money[1].category, 'Otros');
+  assert.equal(moneyCats(n, 'gasto').at(-1).name, 'Otros');
+});
+
+test('assetSummary resta deudas y bubbleSizes escala por valor', () => {
+  const s = { settings: {}, money: [], assets: [
+    { id: '1', name: 'Banco', kind: 'activo', value: 10000, category: 'Cuentas' },
+    { id: '2', name: 'Préstamo', kind: 'deuda', value: 3000, category: 'Deudas' },
+  ] };
+  const r = assetSummary(s);
+  assert.equal(r.activos, 10000);
+  assert.equal(r.deudas, 3000);
+  assert.equal(r.neto, 7000);
+  const [a, b] = bubbleSizes([100, 400]);
+  assert.ok(b > a);
+});

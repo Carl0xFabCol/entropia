@@ -5,9 +5,9 @@ import { addDays, longDate, range, weekday, WEEKDAYS } from './dates.js';
 import { dayStats, daysOn, progress, itemsForDay, canEdit, GOAL_COLORS, yearStats, winsOn } from './logic.js';
 import {
   uid, upsertGoal, upsertItem, removeItem, togglePause, isPausedNow, pauseEnd, startBreak, endBreak,
-  currentBreak, setLog, setNote, NOTE_MAX, upsertProject, upsertMilestone, toggleMilestone, addWin, upsertMoney, WIN_MAX,
+  currentBreak, setLog, setNote, NOTE_MAX, upsertProject, upsertMilestone, toggleMilestone, addWin, upsertMoney, upsertAsset, WIN_MAX,
 } from './store.js';
-import { CATEGORIES, fmtMoney, parseAmount, matchCategory, monthSummary, addMonths } from './money.js';
+import { categories, fmtMoney, parseAmount, matchCategory, monthSummary, addMonths, assetSummary } from './money.js';
 import { adapters } from './ai-providers.js';
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
@@ -131,7 +131,7 @@ export const TOOLS = [
   },
   {
     name: 'apuntar_movimiento',
-    description: `Apunta un gasto o un ingreso en Finanzas. Úsala en cuanto la persona diga que ha gastado, pagado, cobrado o ingresado algo; si dice varios, llama una vez por cada uno. Categorías de gasto: ${CATEGORIES.gasto.join(', ')}. Categorías de ingreso: ${CATEGORIES.ingreso.join(', ')}.`,
+    description: 'Apunta un gasto o un ingreso en Finanzas. Úsala en cuanto la persona diga que ha gastado, pagado, cobrado o ingresado algo; si dice varios, llama una vez por cada uno. Usa una de las categorías de su tipo que aparecen en «Finanzas» del contexto.',
     parameters: obj({
       tipo: { type: 'string', enum: ['gasto', 'ingreso'] },
       importe: { type: 'number', description: 'Importe en euros, positivo, p. ej. 2.4' },
@@ -140,6 +140,16 @@ export const TOOLS = [
       proyecto: str('Opcional: id o nombre del proyecto al que pertenece (sobre todo para ingresos de trabajo)'),
       fecha: str('Opcional, YYYY-MM-DD; por defecto hoy'),
     }, ['tipo', 'importe', 'categoria']),
+  },
+  {
+    name: 'actualizar_patrimonio',
+    description: 'Crea o actualiza un elemento del patrimonio con su valor actual: un activo (cuenta, efectivo, inversión, cripto, casa, coche…) o una deuda (hipoteca, préstamo, tarjeta). Si ya existe uno con ese nombre, cambia su valor.',
+    parameters: obj({
+      nombre: str('Nombre, p. ej. «Cuenta del banco» o «Hipoteca»'),
+      valor: { type: 'number', description: 'Valor actual en euros (positivo; para una deuda, lo que queda por pagar)' },
+      tipo: { type: 'string', enum: ['activo', 'deuda'] },
+      categoria: str('Para activos: una de las categorías de patrimonio del contexto'),
+    }, ['nombre', 'valor', 'tipo']),
   },
 ];
 
@@ -176,7 +186,7 @@ export const READ_TOOLS = [
   },
   {
     name: 'leer_finanzas',
-    description: 'Resumen de un mes de Finanzas: ingresos, gastos, balance, reparto por categoría y los movimientos. Úsala antes de responder sobre dinero. Solo lectura.',
+    description: 'Resumen de un mes de Finanzas (ingresos, gastos, balance, reparto por categoría y movimientos) y el patrimonio actual (activos, deudas y neto). Úsala antes de responder sobre dinero. Solo lectura.',
     parameters: obj({ mes: str('Opcional, YYYY-MM; por defecto el mes actual') }),
   },
 ];
@@ -196,6 +206,14 @@ export function readMoney(state, mes, today) {
     gastos_por_categoria: cats(s.cats.gasto),
     ingresos_por_categoria: cats(s.cats.ingreso),
     movimientos: s.list.slice(0, 60).map((m) => `${m.date} · ${m.kind} ${fmtMoney(m.amount)} · ${m.category}${m.note ? ` · ${m.note}` : ''}`),
+    patrimonio: (() => {
+      const a = assetSummary(state);
+      return {
+        activos: fmtMoney(a.activos), deudas: fmtMoney(a.deudas), neto: fmtMoney(a.neto),
+        por_categoria: cats(a.cats),
+        elementos: a.list.map((x) => `${x.kind === 'deuda' ? 'deuda' : x.category} · «${x.name}» · ${fmtMoney(x.value)}`),
+      };
+    })(),
   };
 }
 
@@ -213,10 +231,18 @@ function itemLine(state, it, today) {
 }
 
 /** Proyectos activos con sus hitos abiertos, para el contexto. */
+function moneyLines(state) {
+  const names = (k) => categories(state, k).map((c) => c.name).join(', ');
+  const assets = (state.assets || []).map((a) => `«${a.name}»`).join(', ');
+  return ['', '## Finanzas (consulta cifras con leer_finanzas)',
+    `Categorías de gasto: ${names('gasto')}`, `Categorías de ingreso: ${names('ingreso')}`, `Categorías de patrimonio: ${names('patrimonio')}`,
+    `Patrimonio registrado: ${assets || '(nada todavía)'}`];
+}
+
 function projectLines(state) {
   const ps = (state.projects || []).filter((p) => !p.archived);
-  if (!ps.length) return [];
-  const out = ['', '## Proyectos (los ingresos y logros pueden ir a uno)'];
+  if (!ps.length) return moneyLines(state);
+  const out = [...moneyLines(state), '', '## Proyectos (los ingresos y logros pueden ir a uno)'];
   for (const p of ps) {
     out.push(`- ${p.id} · «${p.name}»${p.goalId ? ` · obj ${p.goalId}` : ''}`);
     for (const m of (state.milestones || []).filter((x) => x.projectId === p.id && !x.done)) {
@@ -377,7 +403,7 @@ export function buildContext(state, today, days = 30) {
 
 // ——— Confirmación ———
 /** Cambios pequeños y fáciles de deshacer: con el modo por defecto se aplican al momento. */
-export const QUICK = new Set(['cambiar_ajustes', 'marcar_tarea', 'escribir_nota', 'registrar_logro', 'apuntar_movimiento', 'cerrar_hito']);
+export const QUICK = new Set(['cambiar_ajustes', 'marcar_tarea', 'escribir_nota', 'registrar_logro', 'apuntar_movimiento', 'cerrar_hito', 'actualizar_patrimonio']);
 export const CONFIRM_MODES = {
   importantes: 'Solo los cambios importantes',
   todo: 'Todos los cambios',
@@ -409,7 +435,7 @@ export function systemPrompt(state, today, mode = 'importantes', chat = [], memo
     ? '- Los cambios se aplican en cuanto llamas a la herramienta. Di que ya está hecho; la persona puede deshacerlo con un botón.'
     : mode === 'todo'
       ? '- Cada herramienta muestra en este mismo chat, bajo tu mensaje, una tarjeta con los botones «Aplicar» y «Descartar». Di que lo has propuesto y que puede aplicarlo con el botón de la tarjeta.'
-      : '- Cambiar ajustes, marcar tareas, escribir la nota, apuntar logros, cerrar hitos y apuntar gastos o ingresos se aplican al momento (di que ya está hecho; se puede deshacer con un botón). El resto de herramientas muestran en este mismo chat, bajo tu mensaje, una tarjeta con «Aplicar» y «Descartar»: di que lo has propuesto.';
+      : '- Cambiar ajustes, marcar tareas, escribir la nota, apuntar logros, cerrar hitos, apuntar gastos o ingresos y actualizar el patrimonio se aplican al momento (di que ya está hecho; se puede deshacer con un botón). El resto de herramientas muestran en este mismo chat, bajo tu mensaje, una tarjeta con «Aplicar» y «Descartar»: di que lo has propuesto.';
   const log = actionsLog(chat);
   return `Eres el asistente de Entropía, una app de hábitos que pinta cada día como una casilla según cuánto se cumplió de lo programado (estilo calendario de contribuciones). Ayudas a la persona a crear y ajustar hábitos y eventos, a entender su progreso y a mantener la constancia sin culpa: un día sin nada programado es descanso, no fallo. También lleva proyectos (con hitos y logros) y sus finanzas: cuando cuente que ha gastado o cobrado algo, apúntalo con apuntar_movimiento; cuando cuente algo que ha conseguido, apúntalo con registrar_logro.
 
@@ -596,10 +622,21 @@ export function describe(state, name, a = {}, today) {
       if (a.fecha && (!DATE.test(a.fecha) || a.fecha > today)) return { error: 'fecha debe ser YYYY-MM-DD y no futura.' };
       const pr = resolveProject(state, a.proyecto);
       if (pr.error) return pr;
-      const cat = matchCategory(a.tipo, a.categoria);
+      const cat = matchCategory(a.tipo, a.categoria, categories(state, a.tipo).map((c) => c.name));
       return {
         title: `${a.tipo === 'gasto' ? 'Gasto' : 'Ingreso'}: ${fmtMoney(amount, a.tipo)}`,
         lines: [[cat, String(a.concepto || '').trim() || null].filter(Boolean).join(' · '), pr.project ? `Proyecto «${pr.project.name}»` : null, a.fecha && a.fecha !== today ? longDate(a.fecha) : null].filter(Boolean),
+      };
+    }
+    case 'actualizar_patrimonio': {
+      if (!String(a.nombre || '').trim()) return { error: 'Falta el nombre.' };
+      if (a.tipo !== 'activo' && a.tipo !== 'deuda') return { error: 'tipo debe ser activo o deuda.' };
+      const v = Number(a.valor) === 0 ? 0 : parseAmount(a.valor);
+      if (v === null) return { error: 'valor debe ser un número en euros, 0 o más.' };
+      const old = findAsset(state, a.nombre);
+      return {
+        title: `${old ? 'Actualizar' : a.tipo === 'deuda' ? 'Nueva deuda' : 'Nuevo activo'} «${String(a.nombre).trim().slice(0, 60)}»`,
+        lines: [`${old ? `${fmtMoney(old.value)} → ` : ''}${fmtMoney(v)}`, a.tipo === 'activo' ? matchCategory('patrimonio', a.categoria, categories(state, 'patrimonio').map((c) => c.name)) : 'Deuda'],
       };
     }
     case 'cambiar_ajustes': {
@@ -617,6 +654,8 @@ export function describe(state, name, a = {}, today) {
       return { error: `Herramienta desconocida: ${name}.` };
   }
 }
+
+const findAsset = (state, name) => (state.assets || []).find((x) => x.name.toLowerCase() === String(name || '').trim().toLowerCase());
 
 /** Proyecto por id o nombre. Sin referencia: ninguno. Referencia que no existe: error. */
 function resolveProject(state, ref) {
@@ -724,11 +763,17 @@ export function apply(state, name, a = {}, today) {
     case 'apuntar_movimiento': {
       const amount = parseAmount(a.importe);
       const m = {
-        id: uid(), kind: a.tipo, amount, date: a.fecha || today, category: matchCategory(a.tipo, a.categoria),
+        id: uid(), kind: a.tipo, amount, date: a.fecha || today, category: matchCategory(a.tipo, a.categoria, categories(state, a.tipo).map((c) => c.name)),
         note: String(a.concepto || '').trim().slice(0, 80), projectId: resolveProject(state, a.proyecto).project?.id || null,
         via: 'ia', at: new Date().toISOString(),
       };
       return { state: upsertMoney(state, m), msg: `${a.tipo === 'gasto' ? 'Gasto' : 'Ingreso'} apuntado.` };
+    }
+    case 'actualizar_patrimonio': {
+      const old = findAsset(state, a.nombre);
+      const v = Number(a.valor) === 0 ? 0 : parseAmount(a.valor);
+      const category = a.tipo === 'deuda' ? 'Deudas' : matchCategory('patrimonio', a.categoria || old?.category, categories(state, 'patrimonio').map((c) => c.name));
+      return { state: upsertAsset(state, { ...(old || { id: uid() }), name: String(a.nombre).trim().slice(0, 60), kind: a.tipo, category, value: v, updated: today }), msg: 'Patrimonio actualizado.' };
     }
     case 'cambiar_ajustes': {
       const s = { ...state.settings };
@@ -858,10 +903,10 @@ export async function runAgent({ provider, key, model, state, today, chat, signa
 // marcas y notas concretas), para poder deshacerlo sin pisar lo que pasó después.
 const byId = (list) => new Map((list || []).map((x) => [x.id, x]));
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
-const LISTS = ['items', 'goals', 'projects', 'milestones', 'wins', 'money'];
+const LISTS = ['items', 'goals', 'projects', 'milestones', 'wins', 'money', 'assets'];
 
 export function diffPatch(before, after) {
-  const patch = { items: {}, goals: {}, projects: {}, milestones: {}, wins: {}, money: {}, settings: {}, logs: {}, notes: {} };
+  const patch = { items: {}, goals: {}, projects: {}, milestones: {}, wins: {}, money: {}, assets: {}, settings: {}, logs: {}, notes: {} };
   for (const kind of LISTS) {
     const b = byId(before[kind]); const a = byId(after[kind]);
     for (const id of new Set([...b.keys(), ...a.keys()])) if (!same(b.get(id), a.get(id))) patch[kind][id] = b.get(id) ?? null;
