@@ -41,7 +41,7 @@ jobs:
           # Cada despliegue renueva la caché del service worker
           sed -i "s/const VERSION = 'entropia-v1'/const VERSION = 'entropia-${GITHUB_SHA::7}'/" _site/sw.js
       - uses: actions/configure-pages@v5
-      - uses: actions/upload-pages-artifact@v3
+      - uses: actions/upload-pages-artifact@v4
         with:
           path: _site
       - id: deployment
