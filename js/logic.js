@@ -1,5 +1,5 @@
 // Reglas de Entropía, sin DOM: qué toca cada día, cuánto se cumplió y de qué color se pinta.
-import { addDays, fromKey, weekday, range } from './dates.js';
+import { addDays, fromKey, weekday, range, shortDate } from './dates.js';
 
 /** Paletas de cinco pasos: [nada, bajo, medio, alto, perfecto]. La vista general usa siempre ámbar. */
 export const PALETTES = {
@@ -11,6 +11,11 @@ export const PALETTES = {
   coral: { name: 'Coral', steps: ['#2E2B28', '#5C2716', '#8F3D22', '#CF5E36', '#FF9A73'] },
 };
 export const GOAL_COLORS = ['azul', 'violeta', 'rosa', 'turquesa', 'coral', 'ambar'];
+
+/** Vacaciones: tramo en el que ningún hábito cuenta. Los eventos sí siguen contando. */
+export function breakOn(state, key) {
+  return (state.breaks || []).find((b) => key >= b.from && (!b.to || key <= b.to)) || null;
+}
 
 export function isPaused(item, key) {
   return (item.pauses || []).some((p) => key >= p.from && (!p.to || key <= p.to));
@@ -44,7 +49,9 @@ export function progress(item, value) {
 }
 
 export function itemsForDay(state, key, goalId = null) {
-  return state.items.filter((it) => (goalId === null || it.goalId === goalId) && isScheduled(it, key));
+  const onBreak = !!breakOn(state, key);
+  return state.items.filter((it) => (goalId === null || it.goalId === goalId)
+    && !(onBreak && it.kind === 'habit') && isScheduled(it, key));
 }
 
 /**
@@ -69,7 +76,7 @@ export function dayStats(state, key, today, goalId = null) {
   let kind;
   if (key > today) kind = total ? 'future' : 'none';
   else kind = total ? 'done' : 'rest';
-  return { key, kind, pct, total, complete, items, log };
+  return { key, kind, pct, total, complete, items, log, brk: breakOn(state, key) };
 }
 
 /** Intensidad 0–4 a partir del porcentaje (0 = nada cumplido, 4 = día perfecto). */
@@ -114,6 +121,9 @@ export function yearStats(state, year, today, goalId = null) {
 
 /** Cuenta de tareas cerradas y el texto amable del resumen del día. */
 export function daySummary(stats) {
+  if (stats.kind === 'rest' && stats.brk) {
+    return { title: 'De vacaciones', hint: stats.brk.to ? `Tus hábitos descansan hasta el ${shortDate(stats.brk.to)}.` : 'Tus hábitos descansan hasta que vuelvas.' };
+  }
   if (stats.kind === 'rest') return { title: 'Día de descanso', hint: 'No hay nada programado para hoy. También cuenta.' };
   const left = stats.total - stats.complete;
   const title = `${stats.complete} de ${stats.total} ${stats.total === 1 ? 'tarea' : 'tareas'}`;
