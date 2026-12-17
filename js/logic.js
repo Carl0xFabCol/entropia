@@ -150,5 +150,8 @@ export function toCSV(state) {
         value === true ? 1 : value, it.target || 1, progress(it, value).toFixed(2)]);
     }
   }
+  for (const key of Object.keys(state.notes || {}).sort()) {
+    rows.push([key, state.notes[key], 'nota', '', '', '', '']);
+  }
   return rows.map((r) => r.map(esc).join(',')).join('\n');
 }
