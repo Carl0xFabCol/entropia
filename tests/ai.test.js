@@ -262,3 +262,29 @@ test('modo de confirmación y cambios rápidos aplicados al momento', async () =
   assert.match(tools[0], /Aplicado ya/);
   assert.match(tools[1], /Tarjeta mostrada/);
 });
+
+import { specialties, dueForCheck, checkModel, healthKey } from '../js/ai-models.js';
+
+test('especialidades de cada modelo', () => {
+  assert.deepEqual(specialties('google', { id: 'gemini-flash-lite-latest', name: 'Gemini Flash-Lite' }), ['rápido']);
+  assert.ok(specialties('openrouter', { id: 'qwen/qwen3-coder:free', name: 'Qwen3 Coder', description: 'agentic coding model' }).includes('código'));
+  assert.ok(specialties('openrouter', { id: 'nvidia/nemotron-3.5-super-vl:free', name: 'Nemotron VL', vision: true }).includes('visión'));
+  assert.ok(specialties('anthropic', { id: 'claude-opus-4-5', name: 'Claude Opus 4.5' }).includes('potente'));
+  assert.deepEqual(specialties('openai', { id: 'x', name: 'x' }), ['uso general']);
+  assert.ok(specialties('openai', { id: 'gpt-5-mini', name: 'gpt-5-mini' }).length <= 3);
+});
+
+test('comprobación de modelos gratuitos', async () => {
+  const k = { id: 'k', provider: 'openrouter', key: 'sk-or', models: [{ id: 'a/b:free', free: true }, { id: 'c/d' }] };
+  assert.deepEqual(dueForCheck(k, {}).map((m) => m.id), ['a/b:free']);
+  assert.deepEqual(dueForCheck(k, { [healthKey('k', 'a/b:free')]: { ok: true, at: new Date().toISOString() } }), []);
+  globalThis.fetch = async (url) => ({ ok: true, status: 200, json: async () => ({ data: { endpoints: [{ status: 0, uptime_last_5m: 100 }] } }), url });
+  assert.equal((await checkModel(k, k.models[0])).ok, true);
+  globalThis.fetch = async () => ({ ok: true, status: 200, json: async () => ({ data: { endpoints: [{ status: -2, uptime_last_5m: 0 }] } }) });
+  assert.equal((await checkModel(k, k.models[0])).ok, false);
+  const g = { id: 'g', provider: 'google', key: 'AIza', models: [{ id: 'gemini-flash-latest' }] };
+  globalThis.fetch = async () => ({ ok: false, status: 429, json: async () => ({}) });
+  const h = await checkModel(g, g.models[0]);
+  assert.equal(h.ok, false);
+  assert.equal(h.limited, true);
+});

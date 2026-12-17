@@ -20,5 +20,9 @@ export const icons = {
   mic: svg('<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/>', 'stroke-width="2"'),
   close: svg('<path d="M6 6l12 12M18 6L6 18"/>'),
   checkThin: svg('<path d="M5 12l5 5L20 7"/>', 'stroke-width="2.6"'),
+  calendar: svg('<rect x="3" y="5" width="18" height="16" rx="3"/><path d="M3 10h18M8 3v4M16 3v4"/>'),
+  pause: svg('<path d="M9 5v14M15 5v14"/>', 'stroke-width="2.4"'),
+  play: svg('<path d="M7 5l12 7-12 7z"/>'),
+  note: svg('<path d="M5 4h14v12l-4 4H5z"/><path d="M15 20v-4h4M9 9h6M9 13h4"/>'),
   chev: svg('<path d="M9 18l6-6-6-6"/>', 'width="18" height="18"'),
 };

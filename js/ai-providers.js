@@ -93,6 +93,10 @@ export async function listModels(provider, key, signal) {
         id: m.id, name: m.name || m.id, created: m.created,
         free: Number(m.pricing?.prompt) === 0 && Number(m.pricing?.completion) === 0,
         audio: (m.architecture?.input_modalities || []).includes('audio'),
+        vision: (m.architecture?.input_modalities || []).includes('image'),
+        reasoning: (m.supported_parameters || []).includes('reasoning') && /reason|think/i.test(`${m.id} ${m.description || ''}`),
+        ctx: m.context_length || 0,
+        description: m.description || '',
       }))
       .sort(byNewest);
   }
@@ -111,7 +115,7 @@ export async function listModels(provider, key, signal) {
     const body = await call('https://generativelanguage.googleapis.com/v1beta/models?pageSize=200', { headers: { 'x-goog-api-key': key }, signal }, 'Google');
     return (body?.models || [])
       .filter((m) => (m.supportedGenerationMethods || []).includes('generateContent') && /gemini/.test(m.name) && !/(embedding|tts|image|audio|live|robotics|computer-use)/.test(m.name))
-      .map((m) => ({ id: m.name.replace(/^models\//, ''), name: m.displayName || m.name }))
+      .map((m) => ({ id: m.name.replace(/^models\//, ''), name: m.displayName || m.name, description: m.description || '', ctx: m.inputTokenLimit || 0, vision: true }))
       .sort((a, b) => b.id.localeCompare(a.id, 'en', { numeric: true }));
   }
   throw new AiError('Proveedor desconocido.');

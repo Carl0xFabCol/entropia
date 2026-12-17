@@ -17,6 +17,7 @@ import { listModels, isFree } from './ai-providers.js';
 import { MAX_SECONDS, canRecord, pickTranscriber, voiceAvailable, startRecording, transcribeBlob, startDictation } from './ai-voice.js';
 import { runAgent, apply as applyAi, diffPatch, applyPatch, CONFIRM_MODES } from './ai-agent.js';
 import { providerIcons } from './provider-icons.js';
+import { specialties, dueForCheck, checkModel, healthKey } from './ai-models.js';
 
 // ——— Estado ———
 let state = load();
@@ -38,6 +39,10 @@ const ui = {
   aiScroll: false,
   aiRec: null,
   aiTranscribing: false,
+  aiProv: '',
+  aiOnlyFree: false,
+  aiOnlyActive: false,
+  aiMaintaining: false,
 };
 
 // Modo IA: claves y conversación, guardadas aparte de los datos (no van en la copia).
@@ -689,7 +694,7 @@ function sheetSettings() {
     ${ui.installEvent ? '<button type="button" class="btn block" data-act="install">Instalar Entropía</button>' : ''}
     ${iosHint ? '<p class="hint">Para instalarla en iPhone: botón Compartir y luego «Añadir a pantalla de inicio».</p>' : ''}
     <button type="button" class="btn danger block" data-act="wipe">${ui.confirmWipe === 'all' ? 'Toca otra vez para borrar todo' : 'Borrar todos los datos'}</button>
-    <p class="hint" style="text-align:center">Entropía 0.6.1 · datos locales</p>
+    <p class="hint" style="text-align:center">Entropía 0.7 · datos locales</p>
   </div>`;
 }
 
@@ -758,7 +763,7 @@ function sheetRestore(sh) {
 function renderSheet() {
   const s = ui.sheet;
   if (!s) { sheetRoot.innerHTML = ''; return; }
-  const body = { item: sheetItem, goal: sheetGoal, qty: sheetQty, settings: sheetSettings, restore: sheetRestore }[s.type](s);
+  const body = { item: sheetItem, goal: sheetGoal, qty: sheetQty, settings: sheetSettings, restore: sheetRestore, 'ai-models': sheetModels, 'ai-prov': sheetProviders }[s.type](s);
   const wasOpen = !!sheetRoot.firstElementChild;
   sheetRoot.innerHTML = `
     <div class="sheet-backdrop" data-act="close-sheet" style="${wasOpen ? 'animation:none' : ''}">
@@ -788,9 +793,176 @@ const pIcon = (p) => `<span class="pbadge pbadge-${p}" aria-hidden="true">${prov
 const sameProviderCount = (p) => ai.keys.filter((k) => k.provider === p).length;
 const keyLabel = (k) => `${providerName(k.provider, true)}${sameProviderCount(k.provider) > 1 ? ` (${maskKey(k.key)})` : ''}`;
 
-function providerOptions(selected, withAuto) {
-  return `${withAuto ? '<option value="">Proveedor…</option>' : ''}${Object.entries(PROVIDERS)
-    .map(([id, p]) => `<option value="${id}" ${id === selected ? 'selected' : ''}>${esc(p.short || p.name)}</option>`).join('')}`;
+// ——— Selector propio (desplegable con el estilo de la app) ———
+function csInner(o) {
+  return `${o.icon ? `<span class="cs-ico">${o.icon}</span>` : ''}<span class="cs-txt"><span class="cs-main">${esc(o.label)}</span>${o.hint ? `<span class="cs-hint">${esc(o.hint)}</span>` : ''}</span>`;
+}
+
+/** Desplegable: botón + lista. Guarda el valor en un input oculto (para formularios) y avisa con «cs-change». */
+function cselect({ id, name = '', value = '', options, placeholder = 'Elegir…', label = '', manual = false }) {
+  const cur = options.find((o) => o.value === value);
+  return `
+    <div class="cselect" data-cs="${id}" ${manual ? 'data-manual="1"' : ''}>
+      <input type="hidden" ${name ? `name="${name}"` : ''} value="${esc(value)}" data-cs-value>
+      <button type="button" class="input cs-btn" data-act="cs-toggle" aria-haspopup="listbox" aria-expanded="false" aria-label="${esc(label)}">
+        <span class="cs-label">${cur ? csInner(cur) : `<span class="cs-placeholder">${esc(placeholder)}</span>`}</span><span class="cs-caret" aria-hidden="true"></span>
+      </button>
+      <div class="cs-list" role="listbox" aria-label="${esc(label)}" hidden>
+        ${options.map((o) => `<button type="button" role="option" class="cs-opt" data-act="cs-pick" data-value="${esc(o.value)}" aria-selected="${o.value === value}">${csInner(o)}${o.value === value ? `<span class="cs-check">${icons.checkThin}</span>` : ''}</button>`).join('')}
+      </div>
+      <template data-cs-placeholder>${esc(placeholder)}</template>
+    </div>`;
+}
+
+function setCs(root, value) {
+  const hidden = root.querySelector('[data-cs-value]');
+  hidden.value = value;
+  const opt = root.querySelector(`.cs-opt[data-value="${CSS.escape(value)}"]`);
+  root.querySelector('.cs-label').innerHTML = opt
+    ? opt.innerHTML.replace(/<span class="cs-check">[\s\S]*<\/span>$/, '')
+    : `<span class="cs-placeholder">${root.querySelector('[data-cs-placeholder]').innerHTML}</span>`;
+  root.querySelectorAll('.cs-opt').forEach((o) => {
+    const on = o.dataset.value === value;
+    o.setAttribute('aria-selected', on);
+    o.querySelector('.cs-check')?.remove();
+    if (on) o.insertAdjacentHTML('beforeend', `<span class="cs-check">${icons.checkThin}</span>`);
+  });
+}
+
+function closeCs(except = null) {
+  document.querySelectorAll('.cselect.open').forEach((c) => {
+    if (c === except) return;
+    c.classList.remove('open');
+    c.querySelector('.cs-list').hidden = true;
+    c.querySelector('.cs-btn').setAttribute('aria-expanded', 'false');
+  });
+}
+
+const providerCsOptions = () => Object.entries(PROVIDERS).map(([id, p]) => ({ value: id, label: p.short || p.name, icon: providerIcons[id] }));
+
+// ——— Modelos: especialidades, estado y selector ———
+/** Lo que se guarda de cada modelo: lo justo para el selector. */
+function slimModels(provider, models) {
+  return models.map((m) => ({
+    id: m.id, name: m.name, tags: specialties(provider, m),
+    ...(m.free ? { free: true } : {}), ...(m.audio ? { audio: true } : {}),
+  }));
+}
+
+const health = (k, m) => (ai.health || {})[healthKey(k.id, m.id)] || null;
+
+function statusDot(k, m) {
+  const h = health(k, m);
+  if (!h) return isFree(k.provider, m) ? '<span class="mstat wait" title="Sin comprobar todavía">sin comprobar</span>' : '';
+  if (h.ok) return `<span class="mstat ok" title="${esc(h.why || '')}">activo</span>`;
+  if (h.ok === false) return `<span class="mstat ${h.limited ? 'warn' : 'bad'}" title="${esc(h.why || '')}">${h.limited ? 'sin cupo' : 'no responde'}</span>`;
+  return '';
+}
+
+const tagPills = (m) => (m.tags || []).map((t) => `<span class="mtag">${esc(t)}</span>`).join('');
+
+function setHealth(k, modelId, h) {
+  ai = { ...ai, health: { ...(ai.health || {}), [healthKey(k.id, modelId)]: { ...h, at: new Date().toISOString() } } };
+}
+
+/** Al abrir la IA: refresca listas de modelos viejas y comprueba los gratuitos, sin molestar. */
+async function maintainModels() {
+  if (ui.aiMaintaining || !navigator.onLine) return;
+  ui.aiMaintaining = true;
+  try {
+    for (const k of [...ai.keys]) {
+      const stale = !k.fetchedAt || Date.now() - Date.parse(k.fetchedAt) > 24 * 3600e3 || (k.models || []).some((m) => !m.tags);
+      if (!stale) continue;
+      try {
+        const models = slimModels(k.provider, await listModels(k.provider, k.key));
+        if (models.length) ai = { ...ai, keys: ai.keys.map((x) => (x.id === k.id ? { ...x, models, fetchedAt: new Date().toISOString() } : x)) };
+      } catch { /* sin red o clave caducada: se queda la lista que había */ }
+    }
+    saveAi(ai);
+    for (const k of ai.keys) {
+      for (const m of dueForCheck(k, ai.health || {})) {
+        const h = await checkModel(k, m);
+        if (h.ok === null) continue;
+        setHealth(k, m.id, h);
+        saveAi(ai);
+        if (ui.sheet?.type === 'ai-models') renderSheet();
+        if (k.provider === 'google') await new Promise((r) => setTimeout(r, 1200));
+      }
+    }
+  } finally {
+    ui.aiMaintaining = false;
+    if (route() === 'ia' && !ui.aiBusy && document.activeElement?.id !== 'ai-input') render();
+  }
+}
+
+function sheetProviders() {
+  const row = (id, icon, name, sub) => `
+    <button type="button" class="prow ${ui.aiProv === id ? 'sel' : ''}" data-act="ai-prov-pick" data-id="${id}">
+      ${icon}<span class="body"><span class="name">${esc(name)}</span><span class="meta">${esc(sub)}</span></span>
+      ${ui.aiProv === id ? `<span class="cs-check">${icons.checkThin}</span>` : ''}
+    </button>`;
+  const total = ai.keys.reduce((n, k) => n + (k.models?.length || 0), 0);
+  return `
+  <h2 id="sheet-title">Proveedor</h2>
+  <div class="plist">
+    ${row('', `<span class="pbadge all" aria-hidden="true">${icons.grid}</span>`, 'Todos los proveedores', plural(total, 'modelo', 'modelos'))}
+    ${ai.keys.map((k) => {
+      const free = (k.models || []).filter((m) => isFree(k.provider, m)).length;
+      return row(k.id, pIcon(k.provider), keyLabel(k), `${plural(k.models?.length || 0, 'modelo', 'modelos')}${free ? ` · ${free} gratis` : ''}`);
+    }).join('')}
+  </div>
+  <p class="hint" style="margin-top:14px">Filtra la lista de modelos. Para añadir otro proveedor, pon su clave en Ajustes.</p>`;
+}
+
+function sheetModels() {
+  const pick = currentPick(ai);
+  const keys = ai.keys.filter((k) => !ui.aiProv || k.id === ui.aiProv);
+  const rows = [];
+  for (const k of keys) {
+    for (const m of k.models || []) {
+      const free = isFree(k.provider, m);
+      const h = health(k, m);
+      if (ui.aiOnlyFree && !free) continue;
+      if (ui.aiOnlyActive && !h?.ok) continue;
+      rows.push({ k, m, free, h });
+    }
+  }
+  const rank = (r) => (r.free ? 0 : 2) + (r.h?.ok ? 0 : 1);
+  rows.sort((a, b) => rank(a) - rank(b));
+  const row = ({ k, m, free }) => {
+    const sel = pick && pick.keyId === k.id && pick.model === m.id;
+    return `
+    <button type="button" class="mrow ${sel ? 'sel' : ''}" data-act="ai-model-pick" data-key="${k.id}" data-model="${esc(m.id)}"
+      data-search="${esc(`${m.name} ${m.id} ${(m.tags || []).join(' ')} ${providerName(k.provider)}`.toLowerCase())}">
+      ${pIcon(k.provider)}
+      <span class="body">
+        <span class="name">${esc(m.name)}</span>
+        <span class="mtags">${free ? '<span class="mtag free">gratis</span>' : ''}${tagPills(m)}</span>
+      </span>
+      <span class="mside">${statusDot(k, m)}${sel ? `<span class="cs-check">${icons.checkThin}</span>` : ''}</span>
+    </button>`;
+  };
+  const freeRows = rows.filter((r) => r.free);
+  const paidRows = rows.filter((r) => !r.free);
+  const chip = (act, on, label) => `<button type="button" class="chip" data-act="${act}" aria-pressed="${on}">${label}</button>`;
+  return `
+  <h2 id="sheet-title">Elegir modelo</h2>
+  <div class="stack mpick">
+    <div class="chips">
+      ${chip('ai-prov-chip', !ui.aiProv, 'Todos')}
+      ${ai.keys.map((k) => `<button type="button" class="chip" data-act="ai-prov-chip" data-id="${k.id}" aria-pressed="${ui.aiProv === k.id}">${pIcon(k.provider)}${esc(keyLabel(k))}</button>`).join('')}
+    </div>
+    <input class="input" type="search" placeholder="Buscar por nombre o para qué sirve (código, rápido…)" data-ai-search autocomplete="off" aria-label="Buscar modelo">
+    <div class="chips">
+      ${chip('ai-only-free', ui.aiOnlyFree, 'Solo gratis')}
+      ${chip('ai-only-active', ui.aiOnlyActive, 'Solo activos')}
+    </div>
+    ${freeRows.length ? `<h3 class="section-title">Gratis</h3><div class="mlist">${freeRows.map(row).join('')}</div>` : ''}
+    ${paidRows.length ? `<h3 class="section-title">De pago</h3><div class="mlist">${paidRows.map(row).join('')}</div>` : ''}
+    ${!rows.length ? '<p class="hint">No hay modelos con estos filtros.</p>' : ''}
+    <p class="hint" data-ai-noresults hidden>Ningún modelo coincide con la búsqueda.</p>
+    <p class="hint">«Activo»: comprobado en las últimas horas. En OpenRouter se mira el estado de sus servidores, sin gastar tu cupo gratuito; en Google, con una llamada mínima con tu clave.${ui.aiMaintaining ? ' Comprobando ahora…' : ''}</p>
+  </div>`;
 }
 
 function aiSection() {
@@ -820,14 +992,14 @@ function aiSection() {
   <div class="stack" style="margin-top:24px">
     <h3 class="section-title">Inteligencia artificial</h3>
     ${toggle}
-    <div class="setting"><label for="s-ai-confirm">Pedir confirmación para</label>
-      <select id="s-ai-confirm" class="input" data-ai-confirm>${Object.entries(CONFIRM_MODES).map(([v, t]) => `<option value="${v}" ${(state.settings.aiConfirm || 'importantes') === v ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select></div>
+    <div class="field"><div class="label">Pedir confirmación para</div>
+      ${cselect({ id: 'ai-confirm', value: state.settings.aiConfirm || 'importantes', label: 'Pedir confirmación para', options: Object.entries(CONFIRM_MODES).map(([v, t]) => ({ value: v, label: t })) })}</div>
     <p class="hint">Con «Solo los cambios importantes», el tema, los recordatorios, marcar tareas y la nota del día se aplican al momento; crear, editar, pausar, borrar y las vacaciones esperan a que pulses Aplicar. Lo aplicado se puede deshacer desde el chat.</p>
     <form data-form="ai-key" class="stack" autocomplete="off">
       <label for="k-key" class="label-sm">Añadir clave API</label>
       <div class="key-input">
         <input id="k-key" name="key" class="input mono" type="password" autocomplete="off" spellcheck="false" autocapitalize="off" placeholder="Pega aquí tu clave" data-key-input>
-        <select name="provider" class="input" aria-label="Proveedor" data-key-provider>${providerOptions('', true)}</select>
+        ${cselect({ id: 'key-provider', name: 'provider', label: 'Proveedor', placeholder: 'Proveedor', options: providerCsOptions() })}
       </div>
       <p class="hint key-status" data-key-status role="status">Se detecta el proveedor al pegarla. Funciona con ${Object.values(PROVIDERS).map((p) => `<a href="${p.site}" target="_blank" rel="noopener">${esc(p.short || p.name)}</a>`).join(', ')}.</p>
       <button type="submit" class="btn block" data-key-submit>Añadir</button>
@@ -878,7 +1050,7 @@ function keyEditRow(k) {
       <div class="body stack">
         <div class="key-input">
           <input name="key" class="input mono" type="password" autocomplete="off" spellcheck="false" placeholder="Nueva clave" data-key-input aria-label="Nueva clave">
-          <select name="provider" class="input" aria-label="Proveedor" data-key-provider data-manual="1">${providerOptions(k.provider, false)}</select>
+          ${cselect({ id: 'key-provider', name: 'provider', value: k.provider, label: 'Proveedor', options: providerCsOptions(), manual: true })}
         </div>
         <p class="hint key-status" data-key-status role="status">Guardar comprueba la clave y actualiza su lista de modelos.</p>
         <div class="row">
@@ -892,11 +1064,12 @@ function keyEditRow(k) {
 /** Al escribir la clave, el selector se ajusta solo; si no la reconoce, lo dice. */
 function onKeyInput(input) {
   const form = input.closest('form');
-  const sel = form.querySelector('[data-key-provider]');
+  const cs = form.querySelector('[data-cs="key-provider"]');
+  const sel = cs.querySelector('[data-cs-value]');
   const status = form.querySelector('[data-key-status]');
   const v = input.value.trim();
   const det = detectProvider(v);
-  if (det) { sel.value = det; sel.dataset.manual = ''; } else if (sel.dataset.manual !== '1' && form.dataset.form === 'ai-key') sel.value = '';
+  if (det) { setCs(cs, det); cs.dataset.manual = ''; } else if (cs.dataset.manual !== '1' && form.dataset.form === 'ai-key') setCs(cs, '');
   status.classList.remove('bad', 'good');
   if (!v) { status.textContent = form.dataset.form === 'ai-key-edit' ? 'Se mantiene la clave actual.' : 'Se detecta el proveedor al pegarla.'; return; }
   if (det) { status.textContent = `Detectado: ${providerName(det)}.`; status.classList.add('good'); return; }
@@ -909,7 +1082,7 @@ function keyFormBusy(form, busy, text) {
   const btn = form.querySelector('[data-key-submit]');
   btn.disabled = busy;
   if (busy) { btn.dataset.label = btn.textContent; btn.textContent = text; } else if (btn.dataset.label) btn.textContent = btn.dataset.label;
-  form.querySelectorAll('input, select').forEach((el) => { el.disabled = busy; });
+  form.querySelectorAll('input:not([type=hidden]), select, .cs-btn').forEach((el) => { el.disabled = busy; });
 }
 
 function keyFormError(form, text) {
@@ -924,7 +1097,7 @@ async function checkKey(form, provider, key) {
   try {
     const models = await listModels(provider, key);
     if (!models.length) throw new Error('La clave funciona, pero no tiene modelos de chat disponibles.');
-    return models.map(({ id, name, free, audio }) => ({ id, name, ...(free ? { free: true } : {}), ...(audio ? { audio: true } : {}) }));
+    return slimModels(provider, models);
   } catch (err) {
     keyFormBusy(form, false);
     keyFormError(form, err.message || 'No se pudo comprobar la clave.');
@@ -936,11 +1109,11 @@ async function addKey(form) {
   const key = form.elements.key.value.trim();
   const provider = form.elements.provider.value;
   if (!key) { form.elements.key.focus(); return; }
-  if (!provider) { keyFormError(form, 'No reconozco el proveedor de esta clave. Elígelo en el selector.'); form.elements.provider.focus(); return; }
+  if (!provider) { keyFormError(form, 'No reconozco el proveedor de esta clave. Elígelo en el selector.'); form.querySelector('.cs-btn')?.focus(); return; }
   if (ai.keys.some((k) => k.key === key)) { keyFormError(form, 'Esa clave ya está guardada.'); return; }
   const models = await checkKey(form, provider, key);
   if (!models) return;
-  const entry = { id: uid(), provider, key, models, addedAt: new Date().toISOString() };
+  const entry = { id: uid(), provider, key, models, addedAt: new Date().toISOString(), fetchedAt: new Date().toISOString() };
   ai = { ...ai, keys: [...ai.keys, entry] };
   if (!currentPick({ ...ai, keys: ai.keys.filter((k) => k.id !== entry.id) })) ai.pick = { keyId: entry.id, model: preferredModel(provider, models) };
   saveAi(ai);
@@ -957,7 +1130,7 @@ async function saveKeyEdit(form) {
   if (ai.keys.some((x) => x.key === key && x.id !== k.id)) { keyFormError(form, 'Esa clave ya está guardada.'); return; }
   const models = await checkKey(form, provider, key);
   if (!models) return;
-  ai = { ...ai, keys: ai.keys.map((x) => (x.id === k.id ? { ...x, key, provider, models } : x)) };
+  ai = { ...ai, keys: ai.keys.map((x) => (x.id === k.id ? { ...x, key, provider, models, fetchedAt: new Date().toISOString() } : x)) };
   if (ai.pick?.keyId === k.id && !models.some((m) => m.id === ai.pick.model)) ai.pick = { keyId: k.id, model: preferredModel(provider, models) };
   ui.aiKeyEdit = null;
   saveAi(ai);
@@ -985,23 +1158,40 @@ function md(text) {
   }).join('');
 }
 
+const TOOL_ICON = {
+  crear_objetivo: 'target', crear_habito: 'plus', crear_evento: 'calendar', editar_tarea: 'pencil', pausar_habito: 'pause',
+  reanudar_habito: 'play', eliminar_tarea: 'trash', programar_vacaciones: 'calendar', terminar_vacaciones: 'calendar',
+  marcar_tarea: 'checkThin', escribir_nota: 'note', cambiar_ajustes: 'gear',
+};
+const TOOL_KIND = {
+  crear_objetivo: 'Objetivo', crear_habito: 'Hábito', crear_evento: 'Evento', editar_tarea: 'Cambio', pausar_habito: 'Pausa',
+  reanudar_habito: 'Reanudar', eliminar_tarea: 'Eliminar', programar_vacaciones: 'Vacaciones', terminar_vacaciones: 'Vacaciones',
+  marcar_tarea: 'Progreso', escribir_nota: 'Nota', cambiar_ajustes: 'Ajustes',
+};
+
 function proposalCard(m, p) {
-  const status = {
-    applied: `<div class="pstatus ok">${icons.check} Aplicado${p.patch ? ` <button type="button" class="link-btn" data-act="ai-undo" data-m="${m.id}" data-p="${p.id}">Deshacer</button>` : ''}</div>`,
-    undone: '<div class="pstatus">Deshecho</div>',
-    dismissed: '<div class="pstatus">Descartado</div>',
-    failed: `<div class="pstatus bad">No se pudo aplicar: ${esc(p.error || '')}</div>`,
+  const ids = `data-m="${m.id}" data-p="${p.id}"`;
+  const foot = {
+    applied: `<span class="pill ok">${icons.checkThin}Aplicado</span>${p.patch ? `<button type="button" class="btn ghost sm" data-act="ai-undo" ${ids}>Deshacer</button>` : ''}`,
+    undone: '<span class="pill">Deshecho</span>',
+    dismissed: '<span class="pill">Descartado</span>',
+    failed: `<span class="pill bad">No se pudo aplicar</span><span class="hint">${esc(p.error || '')}</span>`,
   }[p.status] || `
-    <div class="pactions">
-      <button type="button" class="btn primary sm" data-act="ai-apply" data-m="${m.id}" data-p="${p.id}">Aplicar</button>
-      <button type="button" class="btn ghost sm" data-act="ai-dismiss" data-m="${m.id}" data-p="${p.id}">Descartar</button>
-    </div>`;
+      <button type="button" class="btn primary sm" data-act="ai-apply" ${ids}>Aplicar</button>
+      <button type="button" class="btn ghost sm" data-act="ai-dismiss" ${ids}>Descartar</button>`;
+  const danger = p.tool === 'eliminar_tarea';
   return `
-    <div class="prop ${p.status}">
-      <div class="ptitle">${esc(p.title)}</div>
-      ${p.lines?.length ? `<ul>${p.lines.map((l) => `<li>${esc(l)}</li>`).join('')}</ul>` : ''}
-      ${status}
-    </div>`;
+    <article class="prop ${p.status} ${danger ? 'danger' : ''}">
+      <div class="phead">
+        <span class="pico-wrap" aria-hidden="true">${icons[TOOL_ICON[p.tool]] || icons.spark}</span>
+        <div class="ptext">
+          <div class="pkind">${esc(TOOL_KIND[p.tool] || 'Cambio')}</div>
+          <div class="ptitle">${esc(p.title)}</div>
+        </div>
+      </div>
+      ${p.lines?.length ? `<ul class="plines">${p.lines.map((l) => `<li>${esc(l)}</li>`).join('')}</ul>` : ''}
+      <div class="pfoot">${foot}</div>
+    </article>`;
 }
 
 function messageHtml(m) {
@@ -1026,21 +1216,23 @@ const SUGGESTIONS = [
   'Me voy de viaje del 24 al 31 de diciembre',
 ];
 
-function modelPicker(pick) {
-  const opt = (k, m) => `<option value="${k.id}::${esc(m.id)}" ${pick && pick.keyId === k.id && pick.model === m.id ? 'selected' : ''}>${esc(m.name)}${isFree(k.provider, m) ? ' · gratis' : ''}</option>`;
-  const groups = ai.keys.filter((k) => k.models?.length).map((k) => {
-    const free = k.models.filter((m) => isFree(k.provider, m));
-    const paid = k.models.filter((m) => !isFree(k.provider, m));
-    return `${free.length ? `<optgroup label="${esc(keyLabel(k))} · gratis">${free.map((m) => opt(k, m)).join('')}</optgroup>` : ''}
-      ${paid.length ? `<optgroup label="${esc(keyLabel(k))}${free.length ? ' · de pago' : ''}">${paid.map((m) => opt(k, m)).join('')}</optgroup>` : ''}`;
-  }).join('');
+function modelBar(pick) {
   const k = pick && keyById(pick.keyId);
+  const m = k?.models?.find((x) => x.id === pick.model);
+  const fk = ui.aiProv && keyById(ui.aiProv);
   return `
-    <div class="model-pick">
-      ${k ? pIcon(k.provider) : ''}
-      <select class="input" data-ai-model aria-label="Modelo">${groups}</select>
-    </div>
-    ${k && pick && isFree(k.provider, k.models.find((m) => m.id === pick.model)) ? `<p class="hint" style="margin-top:-8px">Modelo gratuito: tiene límites por minuto y por día${k.provider === 'google' ? ' (si tu proyecto de Google no tiene facturación activada)' : ''}.</p>` : ''}`;
+    <div class="model-bar">
+      <button type="button" class="pbtn" data-act="ai-prov-open" aria-label="Filtrar por proveedor: ${esc(fk ? keyLabel(fk) : 'todos')}">
+        ${fk ? pIcon(fk.provider) : k ? pIcon(k.provider) : ''}<span class="pcaret" aria-hidden="true"></span>
+      </button>
+      <button type="button" class="model-btn" data-act="ai-models-open" aria-label="Cambiar de modelo (ahora ${esc(m?.name || pick?.model || '')})">
+        <span class="body">
+          <span class="name">${esc(m?.name || pick?.model || 'Elegir modelo')}</span>
+          <span class="mtags">${m && isFree(k.provider, m) ? '<span class="mtag free">gratis</span>' : ''}${m ? tagPills(m) : ''}</span>
+        </span>
+        ${k && m ? statusDot(k, m) : ''}<span class="cs-caret" aria-hidden="true"></span>
+      </button>
+    </div>`;
 }
 
 function viewIa() {
@@ -1059,7 +1251,6 @@ function viewIa() {
         <div class="chips">${SUGGESTIONS.map((t) => `<button type="button" class="chip" data-act="ai-suggest" data-text="${esc(t)}">${esc(t)}</button>`).join('')}</div>
       </div>`;
     body = `
-      ${modelPicker(pick)}
       ${intro}
       <section class="msgs" aria-label="Conversación" aria-live="polite">
         ${msgs}
@@ -1068,15 +1259,16 @@ function viewIa() {
   }
   return `
   <main class="screen chat-screen">
-    <header class="head">
-      <div>
-        <div class="kicker">Tu asistente</div>
+    <header class="chat-top">
+      <div class="chat-title">
         <h1>IA</h1>
+        ${ui.aiBusy ? '<span class="busy-pill"><span class="spinner"></span>Pensando</span>' : ''}
+        <div class="head-actions">
+          ${ai.chat.length || ui.aiBusy ? `<button type="button" class="icon-btn" data-act="ai-new-chat" aria-label="Nueva conversación">${icons.newchat}</button>` : ''}
+          <button type="button" class="icon-btn" data-act="settings" aria-label="Ajustes">${icons.gear}</button>
+        </div>
       </div>
-      <div class="head-actions">
-        ${ai.chat.length || ui.aiBusy ? `<button type="button" class="icon-btn" data-act="ai-new-chat" aria-label="Nueva conversación">${icons.newchat}</button>` : ''}
-        <button type="button" class="icon-btn" data-act="settings" aria-label="Ajustes">${icons.gear}</button>
-      </div>
+      ${pick ? modelBar(pick) : ''}
     </header>
     ${body}
   </main>
@@ -1222,6 +1414,7 @@ function afterIaRender(focused, y) {
 }
 
 function growInput(el) {
+  if (!el.value) { el.style.height = ''; el.style.overflowY = 'hidden'; return; }
   el.style.height = 'auto';
   const border = el.offsetHeight - el.clientHeight;
   const h = el.scrollHeight + border;
@@ -1249,6 +1442,7 @@ async function sendAi(raw, retry = false) {
       applyNow: (p) => { const ok = applyProposal(p, true); return ok ? { ok } : { error: p.error }; },
     });
     ai = addUsage(ai, { provider: k.provider, model: pick.model, ...out.usage });
+    setHealth(k, pick.model, { ok: true, why: 'ha respondido en el chat' });
     if (controller.signal.aborted) return;
     ai.chat.push({
       id: uid(), role: 'assistant', model: pick.model, at: new Date().toISOString(), proposals: out.proposals,
@@ -1256,6 +1450,8 @@ async function sendAi(raw, retry = false) {
     });
   } catch (err) {
     if (err?.usage?.requests) ai = addUsage(ai, { provider: k.provider, model: pick.model, ...err.usage });
+    if (err?.status === 404 || err?.status >= 500) setHealth(k, pick.model, { ok: false, why: err.message });
+    if (err?.status === 429) setHealth(k, pick.model, { ok: false, limited: true, why: err.message });
     if (err?.name === 'AbortError' || controller.signal.aborted) return;
     ai.chat.push({ id: uid(), role: 'error', model: pick.model, text: err?.message || 'Algo ha fallado al hablar con la IA.' });
   } finally {
@@ -1333,6 +1529,35 @@ const aiActions = {
     render();
   },
   'ai-suggest': (el) => sendAi(el.dataset.text),
+  'cs-toggle': (el) => {
+    const cs = el.closest('.cselect');
+    const open = !cs.classList.contains('open');
+    closeCs();
+    if (!open) return;
+    cs.classList.add('open');
+    cs.querySelector('.cs-list').hidden = false;
+    el.setAttribute('aria-expanded', 'true');
+    (cs.querySelector('.cs-opt[aria-selected=true]') || cs.querySelector('.cs-opt'))?.focus();
+  },
+  'cs-pick': (el) => {
+    const cs = el.closest('.cselect');
+    setCs(cs, el.dataset.value);
+    closeCs();
+    cs.querySelector('.cs-btn').focus();
+    cs.dispatchEvent(new CustomEvent('cs-change', { bubbles: true, detail: el.dataset.value }));
+  },
+  'ai-prov-open': () => openSheet({ type: 'ai-prov' }),
+  'ai-prov-pick': (el) => { ui.aiProv = el.dataset.id || ''; openSheet({ type: 'ai-models' }); },
+  'ai-prov-chip': (el) => { ui.aiProv = el.dataset.id || ''; renderSheet(); render(); },
+  'ai-models-open': () => openSheet({ type: 'ai-models' }),
+  'ai-only-free': () => { ui.aiOnlyFree = !ui.aiOnlyFree; renderSheet(); },
+  'ai-only-active': () => { ui.aiOnlyActive = !ui.aiOnlyActive; renderSheet(); },
+  'ai-model-pick': (el) => {
+    ai.pick = { keyId: el.dataset.key, model: el.dataset.model };
+    saveAi(ai);
+    closeSheet();
+    render();
+  },
   'ai-retry': (el) => {
     ai.chat = ai.chat.filter((x) => x.id !== el.dataset.m);
     sendAi('', true);
@@ -1378,21 +1603,39 @@ document.addEventListener('input', (e) => {
   if (e.target.id === 'ai-input') { ui.aiDraft = e.target.value; growInput(e.target); syncComposerButtons(e.target); }
 });
 document.addEventListener('change', (e) => {
-  if (e.target.matches?.('[data-key-provider]')) {
-    e.target.dataset.manual = e.target.value ? '1' : '';
-    const input = e.target.closest('form').querySelector('[data-key-input]');
+});
+document.addEventListener('cs-change', (e) => {
+  const cs = e.target;
+  if (cs.dataset.cs === 'key-provider') {
+    cs.dataset.manual = e.detail ? '1' : '';
+    const input = cs.closest('form').querySelector('[data-key-input]');
     if (input) onKeyInput(input);
   }
-  if (e.target.matches?.('[data-ai-confirm]')) {
-    commit({ ...state, settings: { ...state.settings, aiConfirm: e.target.value } });
+  if (cs.dataset.cs === 'ai-confirm') {
+    commit({ ...state, settings: { ...state.settings, aiConfirm: e.detail } });
     toast('Guardado.');
   }
-  if (e.target.matches?.('[data-ai-model]')) {
-    const [keyId, ...rest] = e.target.value.split('::');
-    ai.pick = { keyId, model: rest.join('::') };
-    saveAi(ai);
-    render();
-  }
+});
+// Fuera del desplegable, se cierra.
+document.addEventListener('pointerdown', (e) => { if (!e.target.closest?.('.cselect')) closeCs(); }, true);
+document.addEventListener('keydown', (e) => {
+  const cs = e.target.closest?.('.cselect.open');
+  if (!cs) return;
+  const opts = [...cs.querySelectorAll('.cs-opt')];
+  const i = opts.indexOf(document.activeElement);
+  if (e.key === 'Escape') { e.stopPropagation(); closeCs(); cs.querySelector('.cs-btn').focus(); }
+  if (e.key === 'ArrowDown') { e.preventDefault(); opts[Math.min(i + 1, opts.length - 1)]?.focus(); }
+  if (e.key === 'ArrowUp') { e.preventDefault(); opts[Math.max(i - 1, 0)]?.focus(); }
+}, true);
+// Buscar modelos sin repintar (no se pierde el foco del campo).
+document.addEventListener('input', (e) => {
+  if (!e.target.matches?.('[data-ai-search]')) return;
+  const q = e.target.value.trim().toLowerCase();
+  let shown = 0;
+  document.querySelectorAll('.mrow').forEach((r) => { const on = !q || r.dataset.search.includes(q); r.hidden = !on; if (on) shown++; });
+  document.querySelectorAll('.mpick .mlist').forEach((l) => { const h = l.previousElementSibling; const any = [...l.children].some((c) => !c.hidden); l.hidden = !any; if (h?.matches('h3')) h.hidden = !any; });
+  const nr = document.querySelector('[data-ai-noresults]');
+  if (nr) nr.hidden = shown > 0;
 });
 document.addEventListener('keydown', (e) => {
   // Intro envía en ordenador; Mayús+Intro hace salto de línea. En móvil, Intro es salto de línea.
@@ -1416,7 +1659,7 @@ function render() {
   app.innerHTML = r === 'mapa' ? viewMapa() : r === 'objetivos' ? viewObjetivos() : r === 'ia' ? viewIa() : viewHoy();
   const titles = { hoy: 'Hoy', mapa: 'Mapa', objetivos: 'Objetivos', ia: 'IA' };
   document.title = `${titles[r]} · Entropía`;
-  if (r === 'ia') afterIaRender(chatFocused, y);
+  if (r === 'ia') { afterIaRender(chatFocused, y); if (!ui.aiMaintaining && ai.keys.length) setTimeout(maintainModels, 400); }
   if (ui.sheet) renderSheet();
 }
 
