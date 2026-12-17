@@ -134,7 +134,7 @@ export function assetSummary(state) {
  * Diámetros de los círculos del panel: el área crece con el valor absoluto, el mayor
  * ocupa `max` y ninguno baja de `min` para que se pueda leer.
  */
-export function bubbleSizes(values, max = 168, min = 96) {
+export function bubbleSizes(values, max = 168, min = 116) {
   const top = Math.max(...values.map((v) => Math.abs(v)), 0);
   return values.map((v) => (top ? Math.max(min, Math.round(max * Math.sqrt(Math.abs(v) / top))) : min));
 }

@@ -55,6 +55,7 @@ const ui = {
   finYear: Number(today.slice(0, 4)),
   finPeriod: 'mes',
   finKind: 'gasto',
+  finSel: null,
   catKind: 'gasto',
   week: null,
 };
@@ -623,20 +624,41 @@ function viewSemana() {
 const catColor = (kind, name) => moneyColor(state, kind, name);
 const pctOf = (v, total) => (total ? `${Math.round((v / total) * 100)} %` : '');
 
-/** Un anillo de segmentos por categoría. Sin datos, un anillo gris. */
-function ringSegs(cats, kind, cx, r, width) {
+/** Un anillo partido en secciones, una por categoría. Cada sección se puede señalar o pulsar. */
+function ringSegs(cats, kind, cx, r, width, chart) {
   const total = cats.reduce((a, x) => a + x.total, 0);
   if (!total) return `<circle cx="${cx}" cy="${cx}" r="${r}" fill="none" stroke="var(--zero)" stroke-width="${width}"/>`;
-  const c = 2 * Math.PI * r;
-  let acc = 0;
+  const sel = ui.finSel;
+  const attrs = (x) => {
+    const on = sel && sel.chart === chart && sel.kind === kind && sel.name === x.name;
+    return `class="arc${on ? ' on' : ''}" data-act="fin-seg" data-chart="${chart}" data-kind="${kind}" data-name="${esc(x.name)}" data-amount="${esc(fmtMoney(x.total, null, true))}"
+      tabindex="0" role="button" aria-label="${esc(x.name)}: ${esc(fmtMoney(x.total))}" stroke="${catColor(kind, x.name)}" stroke-width="${width}" fill="none"`;
+  };
+  if (cats.length === 1) return `<circle cx="${cx}" cy="${cx}" r="${r.toFixed(2)}" ${attrs(cats[0])}/>`;
+  const gap = Math.min(0.12, 3 / r); // separación entre secciones, en radianes
+  const pt = (ang) => `${(cx + r * Math.cos(ang)).toFixed(2)} ${(cx + r * Math.sin(ang)).toFixed(2)}`;
+  let acc = -Math.PI / 2;
   return cats.map((x) => {
-    const len = (x.total / total) * c;
-    const gap = cats.length > 1 ? Math.min(2, len / 3) : 0;
-    const seg = `<circle cx="${cx}" cy="${cx}" r="${r.toFixed(2)}" fill="none" stroke="${catColor(kind, x.name)}" stroke-width="${width}"
-      stroke-dasharray="${Math.max(len - gap, 0.5).toFixed(2)} ${c.toFixed(2)}" stroke-dashoffset="${(-acc).toFixed(2)}"/>`;
-    acc += len;
-    return seg;
+    const span = (x.total / total) * 2 * Math.PI;
+    const g = Math.min(gap, span / 3);
+    const a0 = acc + g / 2; const a1 = acc + span - g / 2;
+    acc += span;
+    return `<path d="M ${pt(a0)} A ${r.toFixed(2)} ${r.toFixed(2)} 0 ${a1 - a0 > Math.PI ? 1 : 0} 1 ${pt(a1)}" ${attrs(x)}/>`;
   }).join('');
+}
+
+/** Círculo de Finanzas: anillos y, en el centro, el total o la sección señalada. */
+function finChart(chart, d, rings, label, value, negative) {
+  const s = ui.finSel && ui.finSel.chart === chart ? ui.finSel : null;
+  const fs = Math.max(13, Math.min(19, Math.round(d * 0.11)));
+  return `
+    <div class="fchart${s ? ' has-sel' : ''}" data-chart="${chart}" data-label="${esc(label)}" data-value="${esc(value)}" data-neg="${negative ? 1 : ''}" style="width:${d}px;height:${d}px">
+      <svg width="${d}" height="${d}" viewBox="0 0 ${d} ${d}" role="group" aria-label="${esc(label)}">${rings}</svg>
+      <div class="fc-center" aria-live="polite">
+        <div class="fc-k">${esc(s ? s.name : label)}</div>
+        <div class="fc-v num${!s && negative ? ' neg' : ''}" style="font-size:${fs}px">${esc(s ? s.amount : value)}</div>
+      </div>
+    </div>`;
 }
 
 /** Periodo elegido en Finanzas: fechas, etiqueta y si se puede avanzar. */
@@ -690,16 +712,15 @@ function viewFinanzas() {
   const pat = assetSummary(state);
   const kind = ui.finKind;
   const [dFlow, dPat] = bubbleSizes([sum.balance, pat.neto]);
-  const flowSvg = (() => {
+  const flowRings = (() => {
     const d = dFlow; const c = d / 2;
-    const w1 = Math.max(10, Math.round(d * 0.11)); const w2 = Math.max(8, Math.round(d * 0.09));
-    const r1 = c - w1 / 2 - 1; const r2 = r1 - w1 / 2 - w2 / 2 - 3;
-    return `<svg width="${d}" height="${d}" viewBox="0 0 ${d} ${d}" role="img" aria-label="Ingresos (anillo exterior) y gastos (anillo interior) por categoría"><g transform="rotate(-90 ${c} ${c})">
-      ${ringSegs(sum.cats.ingreso, 'ingreso', c, r1, w1)}${ringSegs(sum.cats.gasto, 'gasto', c, r2, w2)}</g></svg>`;
+    const w1 = Math.max(10, Math.round(d * 0.085)); const w2 = Math.max(8, Math.round(d * 0.07));
+    const r1 = c - w1 / 2 - 1; const r2 = r1 - w1 / 2 - w2 / 2 - 4;
+    return ringSegs(sum.cats.ingreso, 'ingreso', c, r1, w1, 'flujo') + ringSegs(sum.cats.gasto, 'gasto', c, r2, w2, 'flujo');
   })();
-  const patSvg = (() => {
-    const d = dPat; const c = d / 2; const w = Math.max(12, Math.round(d * 0.14));
-    return `<svg width="${d}" height="${d}" viewBox="0 0 ${d} ${d}" role="img" aria-label="Patrimonio por categoría"><g transform="rotate(-90 ${c} ${c})">${ringSegs(pat.cats, 'patrimonio', c, c - w / 2 - 1, w)}</g></svg>`;
+  const patRings = (() => {
+    const d = dPat; const c = d / 2; const w = Math.max(12, Math.round(d * 0.1));
+    return ringSegs(pat.cats, 'patrimonio', c, c - w / 2 - 1, w, 'patrimonio');
   })();
   const neg = (v) => (v < 0 ? 'neg' : '');
 
@@ -753,23 +774,12 @@ function viewFinanzas() {
       </div>` : ''}
     </div>
 
-    <section class="card fin-panel" aria-label="Panel de finanzas">
+    <section class="fin-panel" aria-label="${esc(rg.label)}">
       <div class="fin-label">${esc(rg.label)}</div>
-      <div class="bubbles">
-        <button type="button" class="bubble" data-act="fin-kind" data-kind="${kind === 'gasto' ? 'ingreso' : 'gasto'}">
-          <div class="bwrap" style="height:${Math.max(dFlow, dPat)}px">${flowSvg}</div>
-          <div class="bk">Ingresos − gastos</div>
-          <div class="bv num ${neg(sum.balance)}">${sum.balance > 0 ? '+' : ''}${fmtMoney(sum.balance, null, true)}</div>
-          <div class="bs">+${fmtMoney(sum.ingresos, null, true)} · −${fmtMoney(sum.gastos, null, true)}</div>
-        </button>
-        <button type="button" class="bubble" data-act="fin-kind" data-kind="patrimonio">
-          <div class="bwrap" style="height:${Math.max(dFlow, dPat)}px">${patSvg}</div>
-          <div class="bk">Patrimonio neto</div>
-          <div class="bv num ${neg(pat.neto)}">${fmtMoney(pat.neto, null, true)}</div>
-          <div class="bs">${pat.deudas ? `Deudas −${fmtMoney(pat.deudas, null, true)}` : 'Hoy'}</div>
-        </button>
+      <div class="bubbles" style="min-height:${Math.max(dFlow, dPat)}px">
+        ${finChart('flujo', dFlow, flowRings, 'Balance', `${sum.balance > 0 ? '+' : ''}${fmtMoney(sum.balance, null, true)}`, sum.balance < 0)}
+        ${finChart('patrimonio', dPat, patRings, 'Patrimonio', fmtMoney(pat.neto, null, true), pat.neto < 0)}
       </div>
-      <p class="hint" style="text-align:center">Anillo exterior: ingresos · interior: gastos. Cada círculo crece con su valor neto.</p>
     </section>
 
     <div class="seg" role="group" aria-label="Detalle">
@@ -2534,7 +2544,14 @@ const actions = {
     else ui.finMonth = addMonths(ui.finMonth, d);
     render();
   },
-  'fin-kind': (el) => { ui.finKind = el.dataset.kind; render(); },
+  'fin-kind': (el) => { ui.finKind = el.dataset.kind; ui.finSel = null; render(); },
+  'fin-seg': (el) => {
+    const { chart, kind, name, amount } = el.dataset;
+    const same = ui.finSel && ui.finSel.chart === chart && ui.finSel.kind === kind && ui.finSel.name === name;
+    ui.finSel = same ? null : { chart, kind, name, amount };
+    ui.finKind = kind;
+    render();
+  },
   'new-asset': () => openSheet({ type: 'asset' }),
   'edit-asset': (el) => openSheet({ type: 'asset', id: el.dataset.id }),
   'delete-asset': (el) => {
@@ -2819,6 +2836,31 @@ document.addEventListener('click', (e) => {
   if (!el) return;
   const fn = actions[el.dataset.act];
   if (fn) fn(el, e);
+});
+
+/** Señalar una sección de un círculo de Finanzas muestra su nombre e importe en el centro. */
+function finPreview(arc, chartEl) {
+  const box = chartEl || arc?.closest('.fchart');
+  if (!box) return;
+  const k = box.querySelector('.fc-k'); const v = box.querySelector('.fc-v');
+  const pinned = box.querySelector('.arc.on');
+  const src = arc || pinned;
+  box.classList.toggle('hovering', !!arc);
+  box.querySelectorAll('.arc').forEach((a) => a.classList.toggle('hl', a === arc));
+  if (src) { k.textContent = src.dataset.name; v.textContent = src.dataset.amount; v.classList.remove('neg'); }
+  else { k.textContent = box.dataset.label; v.textContent = box.dataset.value; v.classList.toggle('neg', !!box.dataset.neg); }
+}
+document.addEventListener('pointerover', (e) => { if (e.pointerType === 'mouse') { const a = e.target.closest?.('.arc'); if (a) finPreview(a); } });
+document.addEventListener('pointerout', (e) => {
+  if (e.pointerType !== 'mouse') return;
+  const a = e.target.closest?.('.arc');
+  if (a && !a.contains(e.relatedTarget)) finPreview(null, a.closest('.fchart'));
+});
+document.addEventListener('focusin', (e) => { const a = e.target.closest?.('.arc'); if (a) finPreview(a); });
+document.addEventListener('focusout', (e) => { const a = e.target.closest?.('.arc'); if (a) finPreview(null, a.closest('.fchart')); });
+document.addEventListener('keydown', (e) => {
+  const a = e.target.closest?.('.arc');
+  if (a && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); actions['fin-seg'](a); }
 });
 
 document.addEventListener('submit', (e) => {
