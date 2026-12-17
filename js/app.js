@@ -1,5 +1,5 @@
 import {
-  todayKey, addDays, weekday, fromKey, longDate, shortDate, capitalize, daysInMonth,
+  todayKey, toKey, addDays, weekday, fromKey, longDate, shortDate, capitalize, daysInMonth,
   MONTHS, WEEKDAY_INITIALS,
 } from './dates.js';
 import {
@@ -13,11 +13,12 @@ import { icons } from './icons.js';
 import * as reminders from './reminders.js';
 import { makeBackup, backupFileName, readBackup, summarize, isEmpty } from './backup.js';
 import { PROVIDERS, providerName, detectProvider, maskKey, loadAi, saveAi, clearAi, currentPick, preferredModel, addUsage, usageSummary } from './ai-keys.js';
-import { listModels, isFree } from './ai-providers.js';
+import { listModels, isFree, toolOnly } from './ai-providers.js';
 import { MAX_SECONDS, canRecord, pickTranscriber, voiceAvailable, startRecording, transcribeBlob, startDictation } from './ai-voice.js';
 import { runAgent, apply as applyAi, diffPatch, applyPatch, CONFIRM_MODES } from './ai-agent.js';
 import { providerIcons } from './provider-icons.js';
 import { specialties, dueForCheck, checkModel, healthKey } from './ai-models.js';
+import { archiveCurrent, resumeSession, renameSession, deleteSession, sessionList, matchesSession, addMemory, removeMemory, editMemory, memoryBlock, MEMORY_LEN } from './ai-sessions.js';
 
 // ——— Estado ———
 let state = load();
@@ -694,7 +695,7 @@ function sheetSettings() {
     ${ui.installEvent ? '<button type="button" class="btn block" data-act="install">Instalar Entropía</button>' : ''}
     ${iosHint ? '<p class="hint">Para instalarla en iPhone: botón Compartir y luego «Añadir a pantalla de inicio».</p>' : ''}
     <button type="button" class="btn danger block" data-act="wipe">${ui.confirmWipe === 'all' ? 'Toca otra vez para borrar todo' : 'Borrar todos los datos'}</button>
-    <p class="hint" style="text-align:center">Entropía 0.7 · datos locales</p>
+    <p class="hint" style="text-align:center">Entropía 0.8.0 · datos locales</p>
   </div>`;
 }
 
@@ -763,7 +764,7 @@ function sheetRestore(sh) {
 function renderSheet() {
   const s = ui.sheet;
   if (!s) { sheetRoot.innerHTML = ''; return; }
-  const body = { item: sheetItem, goal: sheetGoal, qty: sheetQty, settings: sheetSettings, restore: sheetRestore, 'ai-models': sheetModels, 'ai-prov': sheetProviders }[s.type](s);
+  const body = { item: sheetItem, goal: sheetGoal, qty: sheetQty, settings: sheetSettings, restore: sheetRestore, 'ai-models': sheetModels, 'ai-prov': sheetProviders, 'ai-history': sheetHistory, 'ai-memory': sheetMemory }[s.type](s);
   const wasOpen = !!sheetRoot.firstElementChild;
   sheetRoot.innerHTML = `
     <div class="sheet-backdrop" data-act="close-sheet" style="${wasOpen ? 'animation:none' : ''}">
@@ -871,7 +872,7 @@ async function maintainModels() {
   ui.aiMaintaining = true;
   try {
     for (const k of [...ai.keys]) {
-      const stale = !k.fetchedAt || Date.now() - Date.parse(k.fetchedAt) > 24 * 3600e3 || (k.models || []).some((m) => !m.tags);
+      const stale = !k.fetchedAt || Date.now() - Date.parse(k.fetchedAt) > 24 * 3600e3 || (k.models || []).some((m) => !m.tags || toolOnly(m));
       if (!stale) continue;
       try {
         const models = slimModels(k.provider, await listModels(k.provider, k.key));
@@ -920,6 +921,7 @@ function sheetModels() {
   const rows = [];
   for (const k of keys) {
     for (const m of k.models || []) {
+      if (toolOnly(m)) continue;
       const free = isFree(k.provider, m);
       const h = health(k, m);
       if (ui.aiOnlyFree && !free) continue;
@@ -1005,8 +1007,12 @@ function aiSection() {
       <button type="submit" class="btn block" data-key-submit>Añadir</button>
     </form>
     ${ai.keys.length ? `<div class="key-list">${rows}</div>` : ''}
+    <div class="plist"><button type="button" class="prow" data-act="ai-memory-open" data-back="settings">
+      <span class="pbadge all" aria-hidden="true">${icons.brain}</span>
+      <span class="body"><span class="name">Memoria de la IA</span><span class="meta">${ai.memory?.length ? plural(ai.memory.length, 'recuerdo', 'recuerdos') : 'Nada todavía'}</span></span>
+    </button></div>
     ${usageSection()}
-    <p class="hint">Las claves se guardan solo en este dispositivo y no van en la copia de seguridad. Cuando hablas con la IA, tus objetivos, hábitos, marcas de los últimos 30 días y notas se envían al proveedor que elijas; nada pasa por servidores de Entropía. Cada proveedor cobra el uso en tu cuenta.</p>
+    <p class="hint">Las claves se guardan solo en este dispositivo y no van en la copia de seguridad. Las conversaciones y la memoria de la IA tampoco. Cuando hablas con la IA, tus objetivos, hábitos, marcas de los últimos 30 días, notas y su memoria se envían al proveedor que elijas; nada pasa por servidores de Entropía. Cada proveedor cobra el uso en tu cuenta.</p>
   </div>`;
 }
 
@@ -1204,9 +1210,87 @@ function messageHtml(m) {
   return `
     <div class="msg bot">
       ${m.text ? md(m.text) : ''}
+      ${(m.memories || []).map(memoryNote).join('')}
       ${(m.proposals || []).map((p) => proposalCard(m, p)).join('')}
       ${pending > 1 ? `<button type="button" class="btn sm" data-act="ai-apply-all" data-m="${m.id}">Aplicar las ${pending}</button>` : ''}
     </div>`;
+}
+
+/** Aviso discreto cuando la IA guarda u olvida algo de su memoria. */
+function memoryNote(x) {
+  const still = x.action === 'saved' && (ai.memory || []).some((m) => m.id === x.id);
+  return `<div class="mem-note">${icons.brain}<span><strong>${x.action === 'saved' ? 'Recordado' : 'Olvidado'}:</strong> ${esc(x.text)}</span>${still ? `<button type="button" class="btn ghost sm" data-act="ai-mem-forget" data-id="${x.id}">Olvidar</button>` : ''}</div>`;
+}
+
+function whenShort(iso) {
+  const d = new Date(iso);
+  if (!iso || isNaN(d)) return '';
+  const k = toKey(d);
+  const hm = d.toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' });
+  if (k === today) return `Hoy, ${hm}`;
+  if (k === addDays(today, -1)) return `Ayer, ${hm}`;
+  return d.toLocaleDateString('es-ES', { day: 'numeric', month: 'short', ...(k.slice(0, 4) !== today.slice(0, 4) ? { year: 'numeric' } : {}) });
+}
+
+function sheetHistory() {
+  const list = sessionList(ai);
+  const rows = list.map((s) => {
+    if (ui.aiSessEdit === s.id) {
+      return `<form class="hrow editing" data-form="ai-session-rename" data-id="${esc(s.id)}" autocomplete="off">
+        <input name="title" class="input" value="${esc(s.title)}" maxlength="60" aria-label="Nombre de la conversación">
+        <button type="submit" class="btn primary sm">Guardar</button>
+        <button type="button" class="btn ghost sm" data-act="ai-session-cancel">Cancelar</button>
+      </form>`;
+    }
+    return `<div class="hrow ${s.current ? 'sel' : ''}" data-search="${esc(s.id)}">
+      <button type="button" class="hopen" data-act="${s.current ? 'ai-sheet-close' : 'ai-session-open'}" data-id="${esc(s.id)}">
+        <span class="name">${esc(s.title)}</span>
+        <span class="meta">${s.current ? '<span class="mtag free">abierta</span> ' : ''}${esc(whenShort(s.updated))} · ${plural(s.count, 'mensaje', 'mensajes')}</span>
+      </button>
+      <button type="button" class="icon-btn sm" data-act="ai-session-rename" data-id="${esc(s.id)}" aria-label="Renombrar «${esc(s.title)}»">${icons.pencil}</button>
+      ${s.current ? '' : ui.aiSessDel === s.id
+        ? `<button type="button" class="btn danger sm" data-act="ai-session-del" data-id="${esc(s.id)}">¿Borrar?</button>`
+        : `<button type="button" class="icon-btn sm" data-act="ai-session-del" data-id="${esc(s.id)}" aria-label="Borrar «${esc(s.title)}»">${icons.trash}</button>`}
+    </div>`;
+  }).join('');
+  const n = ai.memory?.length || 0;
+  return `
+  <h2 id="sheet-title">Conversaciones</h2>
+  <div class="stack">
+    <div class="plist"><button type="button" class="prow" data-act="ai-memory-open" data-back="ai-history">
+      <span class="pbadge all" aria-hidden="true">${icons.brain}</span>
+      <span class="body"><span class="name">Lo que recuerda la IA</span><span class="meta">${n ? plural(n, 'recuerdo', 'recuerdos') : 'Nada todavía'}</span></span>
+    </button></div>
+    ${list.length > 4 ? '<input class="input" type="search" placeholder="Buscar en las conversaciones" data-ai-hsearch autocomplete="off" aria-label="Buscar conversación">' : ''}
+    ${list.length ? `<div class="hlist">${rows}</div>` : '<p class="hint">Aún no hay conversaciones guardadas.</p>'}
+    <p class="hint" data-ai-hnoresults hidden>Ninguna conversación coincide.</p>
+    <p class="hint">Al empezar una nueva, la anterior se guarda aquí (hasta 50). Solo en este dispositivo.</p>
+  </div>`;
+}
+
+function sheetMemory(s) {
+  const list = ai.memory || [];
+  const rows = list.map((m) => (ui.aiMemEdit === m.id
+    ? `<form class="memrow editing stack" data-form="ai-mem-edit" data-id="${m.id}">
+        <textarea name="text" class="input" rows="2" maxlength="${MEMORY_LEN}" aria-label="Editar recuerdo">${esc(m.text)}</textarea>
+        <div class="row"><button type="submit" class="btn primary sm">Guardar</button><button type="button" class="btn ghost sm" data-act="ai-mem-cancel">Cancelar</button></div>
+      </form>`
+    : `<div class="memrow">
+        <span class="body">${esc(m.text)}<span class="meta">${m.source === 'persona' ? 'Añadido por ti' : 'Lo guardó la IA'} · ${esc(whenShort(m.at))}</span></span>
+        <button type="button" class="icon-btn sm" data-act="ai-mem-edit" data-id="${m.id}" aria-label="Editar recuerdo">${icons.pencil}</button>
+        <button type="button" class="icon-btn sm" data-act="ai-mem-del" data-id="${m.id}" aria-label="Borrar recuerdo">${icons.trash}</button>
+      </div>`)).join('');
+  return `
+  <h2 id="sheet-title">${s.back ? `<button type="button" class="icon-btn sm back" data-act="ai-sheet-back" data-back="${s.back}" aria-label="Volver">${icons.left}</button>` : ''}Lo que recuerda la IA</h2>
+  <div class="stack">
+    <p class="hint">La IA guarda aquí lo que le cuentas y conviene recordar (preferencias, horarios, por qué haces algo) y lo tiene en cuenta en todas las conversaciones. También puedes pedirle en el chat que olvide algo.</p>
+    ${list.length ? `<div class="memlist">${rows}</div>` : '<p class="hint"><em>Todavía no recuerda nada.</em></p>'}
+    <form data-form="ai-mem-add" class="key-row mem-add" autocomplete="off">
+      <input name="text" class="input" maxlength="${MEMORY_LEN}" placeholder="Añadir algo que deba saber" aria-label="Añadir recuerdo">
+      <button type="submit" class="btn sm">Añadir</button>
+    </form>
+    ${list.length ? `<button type="button" class="btn ghost sm" data-act="ai-mem-clear">${ui.aiMemClear ? 'Toca otra vez para borrar toda la memoria' : 'Borrar toda la memoria'}</button>` : ''}
+  </div>`;
 }
 
 const SUGGESTIONS = [
@@ -1223,7 +1307,7 @@ function modelBar(pick) {
   return `
     <div class="model-bar">
       <button type="button" class="pbtn" data-act="ai-prov-open" aria-label="Filtrar por proveedor: ${esc(fk ? keyLabel(fk) : 'todos')}">
-        ${fk ? pIcon(fk.provider) : k ? pIcon(k.provider) : ''}<span class="pcaret" aria-hidden="true"></span>
+        ${k ? pIcon(k.provider) : fk ? pIcon(fk.provider) : ''}<span class="pcaret" aria-hidden="true"></span>
       </button>
       <button type="button" class="model-btn" data-act="ai-models-open" aria-label="Cambiar de modelo (ahora ${esc(m?.name || pick?.model || '')})">
         <span class="body">
@@ -1246,7 +1330,7 @@ function viewIa() {
     const msgs = ai.chat.map(messageHtml).join('');
     const intro = ai.chat.length ? '' : `
       <div class="card stack ai-intro">
-        <p style="margin:0">Pídele que cree hábitos o eventos, que te cuente cómo vas o que ajuste la app. Cualquier cambio te lo propone y tú decides si aplicarlo.</p>
+        <p style="margin:0">Pídele que cree hábitos o eventos, que te cuente cómo vas o que ajuste la app. Cualquier cambio te lo propone y tú decides si aplicarlo. Recuerda lo importante de una conversación a otra.</p>
         <p class="hint">Cuando escribes, tus objetivos, hábitos, marcas de los últimos 30 días y notas se envían a ${esc(providerName(k.provider))} con tu clave.</p>
         <div class="chips">${SUGGESTIONS.map((t) => `<button type="button" class="chip" data-act="ai-suggest" data-text="${esc(t)}">${esc(t)}</button>`).join('')}</div>
       </div>`;
@@ -1264,6 +1348,7 @@ function viewIa() {
         <h1>IA</h1>
         ${ui.aiBusy ? '<span class="busy-pill"><span class="spinner"></span>Pensando</span>' : ''}
         <div class="head-actions">
+          ${pick && (ai.sessions?.length || ai.chat.length) ? `<button type="button" class="icon-btn" data-act="ai-history" aria-label="Conversaciones y memoria">${icons.history}</button>` : ''}
           ${ai.chat.length || ui.aiBusy ? `<button type="button" class="icon-btn" data-act="ai-new-chat" aria-label="Nueva conversación">${icons.newchat}</button>` : ''}
           <button type="button" class="icon-btn" data-act="settings" aria-label="Ajustes">${icons.gear}</button>
         </div>
@@ -1440,13 +1525,19 @@ async function sendAi(raw, retry = false) {
       provider: k.provider, key: k.key, model: pick.model, state: () => state, today, chat: ai.chat, signal: controller.signal,
       mode: state.settings.aiConfirm || 'importantes',
       applyNow: (p) => { const ok = applyProposal(p, true); return ok ? { ok } : { error: p.error }; },
+      memory: {
+        block: memoryBlock(ai.memory),
+        remember: (t) => { const r = addMemory(ai, t); ai = r.ai; return r; },
+        forget: (id) => { const r = removeMemory(ai, id); ai = r.ai; return r; },
+      },
     });
     ai = addUsage(ai, { provider: k.provider, model: pick.model, ...out.usage });
     setHealth(k, pick.model, { ok: true, why: 'ha respondido en el chat' });
     if (controller.signal.aborted) return;
     ai.chat.push({
       id: uid(), role: 'assistant', model: pick.model, at: new Date().toISOString(), proposals: out.proposals,
-      text: out.text || (out.proposals.length ? '' : 'No he recibido respuesta. Prueba otra vez o con otro modelo.'),
+      ...(out.memories?.length ? { memories: out.memories } : {}),
+      text: out.text || (out.proposals.length || out.memories?.length ? '' : 'No he recibido respuesta. Prueba otra vez o con otro modelo.'),
     });
   } catch (err) {
     if (err?.usage?.requests) ai = addUsage(ai, { provider: k.provider, model: pick.model, ...err.usage });
@@ -1518,9 +1609,55 @@ const aiActions = {
     ui.aiAbort?.abort();
     ui.aiAbort = null;
     ui.aiBusy = false;
-    ai = { ...ai, chat: [] };
+    ai = archiveCurrent(ai);
     saveAi(ai);
     render();
+  },
+  'ai-history': () => { ui.aiSessEdit = null; ui.aiSessDel = null; openSheet({ type: 'ai-history' }); },
+  'ai-memory-open': (el) => { ui.aiMemEdit = null; openSheet({ type: 'ai-memory', back: el.dataset.back || null }); },
+  'ai-sheet-back': (el) => openSheet({ type: el.dataset.back }),
+  'ai-sheet-close': () => closeSheet(),
+  'ai-session-open': (el) => {
+    if (ui.aiBusy) { toast('Espera a que termine la respuesta.'); return; }
+    cancelRecording();
+    ai = resumeSession(ai, el.dataset.id);
+    ui.aiScroll = true;
+    saveAi(ai);
+    closeSheet();
+    render();
+  },
+  'ai-session-rename': (el) => { ui.aiSessEdit = el.dataset.id; ui.aiSessDel = null; renderSheet(); sheetRoot.querySelector('[data-form="ai-session-rename"] input')?.select(); },
+  'ai-session-cancel': () => { ui.aiSessEdit = null; renderSheet(); },
+  'ai-session-del': (el) => {
+    if (ui.aiSessDel !== el.dataset.id) { ui.aiSessDel = el.dataset.id; renderSheet(); return; }
+    ai = deleteSession(ai, el.dataset.id);
+    ui.aiSessDel = null;
+    saveAi(ai);
+    renderSheet();
+    render();
+  },
+  'ai-mem-edit': (el) => { ui.aiMemEdit = el.dataset.id; renderSheet(); sheetRoot.querySelector('[data-form="ai-mem-edit"] textarea')?.focus(); },
+  'ai-mem-cancel': () => { ui.aiMemEdit = null; renderSheet(); },
+  'ai-mem-del': (el) => {
+    ai = removeMemory(ai, el.dataset.id).ai;
+    saveAi(ai);
+    if (ui.sheet) renderSheet();
+    render();
+  },
+  'ai-mem-forget': (el) => {
+    const r = removeMemory(ai, el.dataset.id);
+    if (r.error) { toast('Ya no estaba en la memoria.'); return; }
+    ai = r.ai;
+    saveAi(ai);
+    toast('Olvidado.');
+    render();
+  },
+  'ai-mem-clear': () => {
+    if (ui.aiMemClear !== true) { ui.aiMemClear = true; renderSheet(); return; }
+    ai = { ...ai, memory: [] };
+    ui.aiMemClear = false;
+    saveAi(ai);
+    renderSheet();
   },
   'ai-stop': () => {
     ui.aiAbort?.abort();
@@ -1635,6 +1772,19 @@ document.addEventListener('input', (e) => {
   document.querySelectorAll('.mrow').forEach((r) => { const on = !q || r.dataset.search.includes(q); r.hidden = !on; if (on) shown++; });
   document.querySelectorAll('.mpick .mlist').forEach((l) => { const h = l.previousElementSibling; const any = [...l.children].some((c) => !c.hidden); l.hidden = !any; if (h?.matches('h3')) h.hidden = !any; });
   const nr = document.querySelector('[data-ai-noresults]');
+  if (nr) nr.hidden = shown > 0;
+});
+document.addEventListener('input', (e) => {
+  if (!e.target.matches?.('[data-ai-hsearch]')) return;
+  const entries = sessionList(ai);
+  let shown = 0;
+  document.querySelectorAll('.hlist .hrow').forEach((r) => {
+    const en = entries.find((x) => x.id === r.dataset.search);
+    const on = !en || matchesSession(ai, en, e.target.value);
+    r.hidden = !on;
+    if (on) shown++;
+  });
+  const nr = document.querySelector('[data-ai-hnoresults]');
   if (nr) nr.hidden = shown > 0;
 });
 document.addEventListener('keydown', (e) => {
@@ -1898,6 +2048,26 @@ const forms = {
   'ai-key': (f) => addKey(f),
   'ai-key-edit': (f) => saveKeyEdit(f),
   'ai-chat': (f) => sendAi(f.elements.msg.value),
+  'ai-session-rename': (f) => {
+    ai = renameSession(ai, f.dataset.id, f.elements.title.value);
+    ui.aiSessEdit = null;
+    saveAi(ai);
+    renderSheet();
+  },
+  'ai-mem-edit': (f) => {
+    ai = editMemory(ai, f.dataset.id, f.elements.text.value);
+    ui.aiMemEdit = null;
+    saveAi(ai);
+    renderSheet();
+  },
+  'ai-mem-add': (f) => {
+    const r = addMemory(ai, f.elements.text.value, 'persona');
+    if (r.error) { f.elements.text.focus(); return; }
+    ai = r.ai;
+    saveAi(ai);
+    renderSheet();
+    toast(r.duplicate ? 'Ya lo recordaba.' : 'Guardado en la memoria.');
+  },
   settings: async (f) => {
     const reminder = f.elements.reminder.value || null;
     const closeReminder = f.elements.closeReminder.value || null;

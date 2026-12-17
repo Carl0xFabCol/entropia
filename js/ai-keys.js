@@ -71,7 +71,7 @@ export function usageSummary(usage, now = new Date()) {
 }
 
 export function emptyAi() {
-  return { keys: [], pick: null, chat: [], usage: [], health: {} };
+  return { keys: [], pick: null, chat: [], usage: [], health: {}, sessions: [], memory: [], sessionId: null, sessionTitle: null };
 }
 
 export function loadAi(storage = globalThis.localStorage) {
@@ -84,6 +84,10 @@ export function loadAi(storage = globalThis.localStorage) {
       chat: Array.isArray(raw.chat) ? raw.chat.slice(-80) : [],
       usage: Array.isArray(raw.usage) ? raw.usage.slice(-USAGE_MAX) : [],
       health: raw.health && typeof raw.health === 'object' ? raw.health : {},
+      sessions: Array.isArray(raw.sessions) ? raw.sessions.filter((x) => x && x.id && Array.isArray(x.chat)).slice(0, 50) : [],
+      memory: Array.isArray(raw.memory) ? raw.memory.filter((x) => x && x.id && typeof x.text === 'string').slice(-40) : [],
+      sessionId: typeof raw.sessionId === 'string' ? raw.sessionId : null,
+      sessionTitle: typeof raw.sessionTitle === 'string' ? raw.sessionTitle : null,
     };
   } catch {
     return emptyAi();
@@ -91,11 +95,17 @@ export function loadAi(storage = globalThis.localStorage) {
 }
 
 export function saveAi(ai, storage = globalThis.localStorage) {
-  try {
-    storage.setItem(KEY, JSON.stringify({ ...ai, chat: ai.chat.slice(-80), usage: (ai.usage || []).slice(-USAGE_MAX) }));
-    return true;
-  } catch {
-    return false;
+  let sessions = ai.sessions || [];
+  // Si el almacenamiento se llena, se sacrifican las conversaciones más antiguas.
+  for (;;) {
+    try {
+      storage.setItem(KEY, JSON.stringify({ ...ai, sessions, chat: ai.chat.slice(-80), usage: (ai.usage || []).slice(-USAGE_MAX) }));
+      if (sessions !== (ai.sessions || [])) ai.sessions = sessions;
+      return true;
+    } catch {
+      if (!sessions.length) return false;
+      sessions = sessions.slice(0, Math.floor(sessions.length / 2));
+    }
   }
 }
 

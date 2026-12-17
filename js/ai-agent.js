@@ -106,6 +106,20 @@ export const TOOLS = [
   },
 ];
 
+/** Memoria a largo plazo: se guarda al momento, fuera de los datos de la app. */
+export const MEMORY_TOOLS = [
+  {
+    name: 'recordar',
+    description: 'Guarda en tu memoria a largo plazo un dato útil para futuras conversaciones: preferencias, contexto personal relevante para sus hábitos, metas, horarios o cosas que la persona te pida recordar. Una frase corta en tercera persona. No guardes lo que ya está en los datos de la app ni cosas pasajeras.',
+    parameters: obj({ texto: str('El dato, en una frase (máx. 200 caracteres)') }, ['texto']),
+  },
+  {
+    name: 'olvidar',
+    description: 'Borra de tu memoria un recuerdo que ya no es cierto o que la persona quiere que olvides.',
+    parameters: obj({ id: str('id del recuerdo, el que va entre corchetes en tu memoria') }, ['id']),
+  },
+];
+
 export const READ_ONLY = new Set(['leer_dias']);
 
 // ——— Contexto ———
@@ -185,7 +199,7 @@ export function actionsLog(chat) {
   return lines.slice(-20).join('\n');
 }
 
-export function systemPrompt(state, today, mode = 'importantes', chat = []) {
+export function systemPrompt(state, today, mode = 'importantes', chat = [], memory = null) {
   const confirmRule = mode === 'nada'
     ? '- Los cambios se aplican en cuanto llamas a la herramienta. Di que ya está hecho; la persona puede deshacerlo con un botón.'
     : mode === 'todo'
@@ -203,7 +217,11 @@ ${confirmRule}
 - Prefiere hábitos pequeños y concretos. No propongas más de 3 hábitos nuevos de golpe salvo que te lo pidan.
 - Solo se pueden marcar hoy y ayer; el pasado no se reescribe.
 - Para fechas fuera del contexto usa leer_dias.
+${memory ? `- Tienes memoria entre conversaciones. Cuando la persona te cuente algo que convenga saber más adelante (preferencias, horarios, por qué persigue un objetivo, qué le cuesta), guárdalo con recordar, sin pedir permiso y sin anunciarlo con mucho detalle. Si algo de tu memoria deja de ser cierto, usa olvidar y, si procede, recordar la versión nueva. Si te pide olvidar algo, hazlo.
 
+Tu memoria de conversaciones anteriores:
+${memory === true ? '(vacía todavía)' : memory}
+` : ''}
 ${log ? `Cambios de herramientas en esta conversación (estado real, más reciente al final):\n${log}\n\n` : ''}Datos actuales de la persona:
 
 ${buildContext(state, today)}`;
@@ -476,17 +494,24 @@ export function historyForModel(chat) {
  * Las de lectura se ejecutan; las que cambian algo se convierten en propuestas.
  * Devuelve { text, proposals: [{ id, tool, args, title, lines, status }] }.
  */
-export async function runAgent({ provider, key, model, state, today, chat, signal, maxSteps = 6, mode = 'todo', applyNow = null }) {
+export async function runAgent({ provider, key, model, state, today, chat, signal, maxSteps = 6, mode = 'todo', applyNow = null, memory = null }) {
   const ad = adapters[provider];
   const getState = typeof state === 'function' ? state : () => state;
-  const conv = ad.start(systemPrompt(getState(), today, applyNow ? mode : 'todo', chat), historyForModel(chat));
+  // memory = { block: texto de la memoria, remember(texto), forget(id) }; sin ella, no hay herramientas de memoria.
+  const tools = memory ? [...TOOLS, ...MEMORY_TOOLS] : TOOLS;
+  const conv = ad.start(systemPrompt(getState(), today, applyNow ? mode : 'todo', chat, memory ? (memory.block || true) : null), historyForModel(chat));
+  const memories = [];
   const proposals = [];
   const texts = [];
   const usage = { input: 0, output: 0, cost: null, requests: 0 };
+  const seen = new Set();
+  let noTools = false;
   for (let step = 0; step < maxSteps; step++) {
+    // El último paso, o si repite llamadas, se le pide que conteste ya con texto.
+    if (step === maxSteps - 1) noTools = true;
     let res;
     try {
-      res = await ad.send(conv, { key, model, tools: TOOLS, signal, provider });
+      res = await ad.send(conv, { key, model, tools, signal, provider, noTools });
     } catch (err) {
       err.usage = usage;
       // Si ya había propuesto algo, no se pierde por un fallo en el paso siguiente.
@@ -501,10 +526,29 @@ export async function runAgent({ provider, key, model, state, today, chat, signa
     usage.output += res.usage?.output || 0;
     if (typeof res.usage?.cost === 'number') usage.cost = (usage.cost || 0) + res.usage.cost;
     if (res.text?.trim()) texts.push(res.text.trim());
-    if (!res.calls.length) break;
+    if (!res.calls.length || noTools) break;
+    let repeated = false;
     const results = res.calls.map((c) => {
+      const sig = `${c.name}:${JSON.stringify(c.args)}`;
+      if (seen.has(sig)) {
+        repeated = true;
+        return { ...c, result: { error: 'Ya hiciste esta misma llamada y tienes su resultado. No la repitas: responde ya a la persona con texto.' } };
+      }
+      seen.add(sig);
       const cur = getState();
       if (c.name === 'leer_dias') return { ...c, result: readDays(cur, c.args.desde, c.args.hasta, today) };
+      if (memory && c.name === 'recordar') {
+        const r = memory.remember(c.args?.texto);
+        if (r?.error) return { ...c, result: { error: r.error } };
+        if (!r.duplicate) memories.push({ id: r.item.id, text: r.item.text, action: 'saved' });
+        return { ...c, result: { ok: true, id: r.item.id, estado: r.duplicate ? 'Ya lo tenías guardado.' : 'Guardado en tu memoria.' } };
+      }
+      if (memory && c.name === 'olvidar') {
+        const r = memory.forget(c.args?.id);
+        if (r?.error) return { ...c, result: { error: r.error } };
+        memories.push({ id: r.item.id, text: r.item.text, action: 'forgot' });
+        return { ...c, result: { ok: true, estado: 'Borrado de tu memoria.' } };
+      }
       const d = describe(cur, c.name, c.args, today);
       if (d.error) return { ...c, result: { error: d.error } };
       const p = { id: uid(), tool: c.name, args: c.args, title: d.title, lines: d.lines, status: 'pending' };
@@ -517,9 +561,12 @@ export async function runAgent({ provider, key, model, state, today, chat, signa
       return { ...c, result: { ok: true, estado: 'Tarjeta mostrada en el chat con «Aplicar» y «Descartar»; la persona decidirá.' } };
     });
     ad.addResults(conv, res.raw, results);
-    if (step === maxSteps - 1) texts.push('(He parado aquí para no dar demasiadas vueltas.)');
+    if (repeated) noTools = true;
   }
-  return { text: texts.join('\n\n'), proposals, usage };
+  if (!texts.length && !proposals.length && !memories.length) {
+    texts.push('Este modelo no ha escrito ninguna respuesta (algunos solo saben usar herramientas). Prueba con otro modelo.');
+  }
+  return { text: texts.join('\n\n'), proposals, memories, usage };
 }
 
 // ——— Deshacer ———

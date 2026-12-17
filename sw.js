@@ -18,6 +18,7 @@ const SHELL = [
   'js/ai-agent.js',
   'js/ai-voice.js',
   'js/ai-models.js',
+  'js/ai-sessions.js',
   'js/provider-icons.js',
   'fonts/inter.woff2',
   'fonts/space-grotesk.woff2',
