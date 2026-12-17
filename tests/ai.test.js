@@ -132,3 +132,86 @@ test('el agente convierte las llamadas en propuestas (con un proveedor simulado)
   assert.ok(toolMsgs[2].content.includes('error'));
   assert.equal(sent[0].tools.length, TOOLS.length);
 });
+
+import { isFree, friendly, listModels } from '../js/ai-providers.js';
+import { addUsage, usageSummary, emptyAi } from '../js/ai-keys.js';
+import { encodeWav, pickTranscriber } from '../js/ai-voice.js';
+
+test('modelos gratuitos', () => {
+  assert.ok(isFree('openrouter', { id: 'meta/llama:free' }));
+  assert.ok(isFree('openrouter', { id: 'x/y', free: true }));
+  assert.ok(!isFree('openrouter', { id: 'x/y' }));
+  assert.ok(isFree('google', { id: 'gemini-3-flash-preview' }));
+  assert.ok(isFree('google', { id: 'gemini-flash-lite-latest' }));
+  assert.ok(!isFree('google', { id: 'gemini-3-pro-preview' }));
+  assert.ok(!isFree('anthropic', { id: 'claude-haiku-4-5' }));
+});
+
+test('errores legibles y con el detalle del proveedor', () => {
+  assert.match(friendly(503, { error: { message: 'The model is overloaded.' } }, 'Google'), /Google está saturado.*503.*overloaded/);
+  assert.match(friendly(429, { error: { message: 'Quota exceeded for metric: generate_content_free_tier_requests, limit: 20 per day' } }, 'Google'), /límite gratuito de Google por hoy/);
+  assert.match(friendly(429, {}, 'OpenRouter', 30), /30 s/);
+  assert.equal(friendly(400, { error: { message: 'API key not valid.' } }, 'Google'), 'La clave no es válida o no tiene permiso.');
+});
+
+test('reintenta cuando el proveedor está saturado', async () => {
+  let n = 0;
+  globalThis.fetch = async () => {
+    n++;
+    if (n < 3) return { ok: false, status: 503, headers: { get: () => null }, json: async () => ({ error: { message: 'overloaded' } }) };
+    return { ok: true, status: 200, json: async () => ({ models: [{ name: 'models/gemini-3-flash', displayName: 'Flash', supportedGenerationMethods: ['generateContent'] }] }) };
+  };
+  const t0 = Date.now();
+  const models = await listModels('google', 'AIza-x');
+  assert.equal(n, 3);
+  assert.equal(models[0].id, 'gemini-3-flash');
+  assert.ok(Date.now() - t0 >= 1400);
+});
+
+test('una respuesta vacía de Gemini da un error claro', async () => {
+  const s = upsertItem(emptyState(), habit());
+  globalThis.fetch = async () => ({ ok: true, status: 200, json: async () => ({ candidates: [{ finishReason: 'MALFORMED_FUNCTION_CALL', content: { parts: [] } }] }) });
+  await assert.rejects(runAgent({ provider: 'google', key: 'k', model: 'm', state: s, today: TODAY, chat: [{ role: 'user', text: 'hola' }] }), /se ha liado/);
+});
+
+test('si falla el segundo paso, las propuestas ya hechas se conservan', async () => {
+  const s = upsertItem(emptyState(), habit());
+  let n = 0;
+  globalThis.fetch = async () => {
+    n++;
+    if (n === 1) return { ok: true, status: 200, json: async () => ({ candidates: [{ content: { role: 'model', parts: [{ functionCall: { name: 'crear_habito', args: { nombre: 'Meditar', dias: [0] } } }] } }], usageMetadata: { promptTokenCount: 1000, candidatesTokenCount: 20 } }) };
+    return { ok: false, status: 400, headers: { get: () => null }, json: async () => ({ error: { message: 'raro' } }) };
+  };
+  const out = await runAgent({ provider: 'google', key: 'k', model: 'm', state: s, today: TODAY, chat: [{ role: 'user', text: 'hola' }] });
+  assert.equal(out.proposals.length, 1);
+  assert.match(out.text, /No he podido terminar/);
+  assert.deepEqual([out.usage.input, out.usage.output, out.usage.requests], [1000, 20, 1]);
+});
+
+test('registro de consumo', () => {
+  let ai = emptyAi();
+  ai = addUsage(ai, { provider: 'openrouter', model: 'a', input: 100, output: 10, cost: 0.002 });
+  ai = addUsage(ai, { provider: 'openrouter', model: 'a', input: 50, output: 5, cost: 0.001 });
+  ai = addUsage(ai, { provider: 'google', model: 'b', kind: 'voz', input: 300, output: 30 });
+  ai.usage.push({ at: '2020-01-01T10:00:00Z', provider: 'google', model: 'b', input: 1, output: 1, requests: 1 });
+  const s = usageSummary(ai.usage);
+  assert.equal(s.today.input, 450);
+  assert.equal(s.all.requests, 4);
+  assert.ok(Math.abs(s.today.cost - 0.003) < 1e-9);
+  assert.equal(s.models[0].model, 'b');
+});
+
+test('voz: WAV válido y elección de clave para transcribir', () => {
+  const wav = encodeWav(new Float32Array([0, 0.5, -0.5, 1]), 16000);
+  assert.equal(wav.size, 44 + 8);
+  const keys = [{ id: 'a', provider: 'anthropic' }, { id: 'o', provider: 'openai' }, { id: 'g', provider: 'google' }];
+  assert.equal(pickTranscriber(keys, 'a').id, 'g');
+  assert.equal(pickTranscriber(keys, 'o').id, 'o');
+  assert.equal(pickTranscriber([{ id: 'a', provider: 'anthropic' }], 'a'), null);
+});
+
+test('modelo de Google por defecto: Flash, no Flash-Lite ni Pro', () => {
+  const ids = ['gemini-flash-lite-latest', 'gemini-3-pro-preview', 'gemini-3-flash-preview', 'gemini-2.5-flash-lite'].map((id) => ({ id }));
+  assert.equal(preferredModel('google', ids), 'gemini-3-flash-preview');
+  assert.equal(preferredModel('google', [...ids, { id: 'gemini-flash-latest' }]), 'gemini-flash-latest');
+});

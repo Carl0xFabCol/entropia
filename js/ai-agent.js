@@ -449,8 +449,24 @@ export async function runAgent({ provider, key, model, state, today, chat, signa
   const conv = ad.start(systemPrompt(state, today), historyForModel(chat));
   const proposals = [];
   const texts = [];
+  const usage = { input: 0, output: 0, cost: null, requests: 0 };
   for (let step = 0; step < maxSteps; step++) {
-    const res = await ad.send(conv, { key, model, tools: TOOLS, signal, provider });
+    let res;
+    try {
+      res = await ad.send(conv, { key, model, tools: TOOLS, signal, provider });
+    } catch (err) {
+      err.usage = usage;
+      // Si ya había propuesto algo, no se pierde por un fallo en el paso siguiente.
+      if (proposals.length && err?.name !== 'AbortError') {
+        texts.push(`(No he podido terminar la respuesta: ${err.message})`);
+        break;
+      }
+      throw err;
+    }
+    usage.requests++;
+    usage.input += res.usage?.input || 0;
+    usage.output += res.usage?.output || 0;
+    if (typeof res.usage?.cost === 'number') usage.cost = (usage.cost || 0) + res.usage.cost;
     if (res.text?.trim()) texts.push(res.text.trim());
     if (!res.calls.length) break;
     const results = res.calls.map((c) => {
@@ -463,5 +479,5 @@ export async function runAgent({ provider, key, model, state, today, chat, signa
     ad.addResults(conv, res.raw, results);
     if (step === maxSteps - 1) texts.push('(He parado aquí para no dar demasiadas vueltas.)');
   }
-  return { text: texts.join('\n\n'), proposals };
+  return { text: texts.join('\n\n'), proposals, usage };
 }

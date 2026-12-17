@@ -12,8 +12,9 @@ import {
 import { icons } from './icons.js';
 import * as reminders from './reminders.js';
 import { makeBackup, backupFileName, readBackup, summarize, isEmpty } from './backup.js';
-import { PROVIDERS, providerName, detectProvider, maskKey, loadAi, saveAi, clearAi, currentPick, preferredModel } from './ai-keys.js';
-import { listModels } from './ai-providers.js';
+import { PROVIDERS, providerName, detectProvider, maskKey, loadAi, saveAi, clearAi, currentPick, preferredModel, addUsage, usageSummary } from './ai-keys.js';
+import { listModels, isFree } from './ai-providers.js';
+import { MAX_SECONDS, canRecord, pickTranscriber, voiceAvailable, startRecording, transcribeBlob, startDictation } from './ai-voice.js';
 import { runAgent, apply as applyAi } from './ai-agent.js';
 import { providerIcons } from './provider-icons.js';
 
@@ -35,6 +36,8 @@ const ui = {
   aiKeyEdit: null,
   aiKeyDel: null,
   aiScroll: false,
+  aiRec: null,
+  aiTranscribing: false,
 };
 
 // Modo IA: claves y conversación, guardadas aparte de los datos (no van en la copia).
@@ -686,7 +689,7 @@ function sheetSettings() {
     ${ui.installEvent ? '<button type="button" class="btn block" data-act="install">Instalar Entropía</button>' : ''}
     ${iosHint ? '<p class="hint">Para instalarla en iPhone: botón Compartir y luego «Añadir a pantalla de inicio».</p>' : ''}
     <button type="button" class="btn danger block" data-act="wipe">${ui.confirmWipe === 'all' ? 'Toca otra vez para borrar todo' : 'Borrar todos los datos'}</button>
-    <p class="hint" style="text-align:center">Entropía 0.5 · datos locales</p>
+    <p class="hint" style="text-align:center">Entropía 0.6 · datos locales</p>
   </div>`;
 }
 
@@ -806,7 +809,7 @@ function aiSection() {
       ${pIcon(k.provider)}
       <div class="body">
         <div class="name">${esc(providerName(k.provider))}</div>
-        <div class="meta"><span class="mono">${esc(maskKey(k.key))}</span> · ${plural(k.models?.length || 0, 'modelo', 'modelos')}</div>
+        <div class="meta"><span class="mono">${esc(maskKey(k.key))}</span> · ${plural(k.models?.length || 0, 'modelo', 'modelos')}${(k.models || []).some((m) => isFree(k.provider, m)) ? `, ${(k.models || []).filter((m) => isFree(k.provider, m)).length} gratis` : ''}</div>
       </div>
       <button type="button" class="icon-btn sm" data-act="ai-key-edit" data-id="${k.id}" aria-label="Editar clave de ${esc(providerName(k.provider))}">${icons.pencil}</button>
       ${ui.aiKeyDel === k.id
@@ -827,8 +830,42 @@ function aiSection() {
       <button type="submit" class="btn block" data-key-submit>Añadir</button>
     </form>
     ${ai.keys.length ? `<div class="key-list">${rows}</div>` : ''}
+    ${usageSection()}
     <p class="hint">Las claves se guardan solo en este dispositivo y no van en la copia de seguridad. Cuando hablas con la IA, tus objetivos, hábitos, marcas de los últimos 30 días y notas se envían al proveedor que elijas; nada pasa por servidores de Entropía. Cada proveedor cobra el uso en tu cuenta.</p>
   </div>`;
+}
+
+const fmtTokens = (n) => (n >= 1e6 ? `${(n / 1e6).toFixed(1).replace('.', ',')} M` : n >= 1e4 ? `${Math.round(n / 1e3)} mil` : n.toLocaleString('es-ES'));
+const fmtCost = (c) => `${c < 0.01 ? c.toFixed(4) : c.toFixed(2)} $`.replace('.', ',');
+
+/** Registro de consumo: plegado, para consultarlo cuando quieras. */
+function usageSection() {
+  const list = ai.usage || [];
+  if (!list.length) return '';
+  const sum = usageSummary(list);
+  const line = (t) => `${fmtTokens(t.input)} de entrada · ${fmtTokens(t.output)} de salida · ${plural(t.requests, 'llamada', 'llamadas')}${t.hasCost ? ` · ${fmtCost(t.cost)}` : ''}`;
+  const recent = list.slice(-15).reverse().map((u) => {
+    const d = new Date(u.at);
+    return `<tr><td>${d.toLocaleDateString('es-ES', { day: 'numeric', month: 'short' })} ${d.toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' })}</td>
+      <td>${esc(u.model)}${u.kind === 'voz' ? ' (voz)' : ''}</td><td class="num">${fmtTokens((u.input || 0) + (u.output || 0))}</td></tr>`;
+  }).join('');
+  return `
+    <details class="usage" data-usage ${ui.aiUsageOpen ? 'open' : ''}>
+      <summary>Consumo de tokens</summary>
+      <div class="stack">
+        <p class="hint"><strong>Hoy:</strong> ${line(sum.today)}</p>
+        <p class="hint"><strong>Últimos 30 días:</strong> ${line(sum.last30)}</p>
+        <h4 class="section-title" style="margin-top:6px">Por modelo</h4>
+        <table class="usage-table"><tbody>
+          ${sum.models.map((m) => `<tr><td>${esc(m.model)}<div class="hint">${esc(providerName(m.provider, true))} · ${plural(m.requests, 'llamada', 'llamadas')}${m.hasCost ? ` · ${fmtCost(m.cost)}` : ''}</div></td>
+            <td class="num">${fmtTokens(m.input)} / ${fmtTokens(m.output)}</td></tr>`).join('')}
+        </tbody></table>
+        <p class="hint">Entrada / salida. Cada mensaje cuenta tus datos como entrada, por eso la entrada pesa más. ${sum.all.hasCost ? 'El coste solo lo informa OpenRouter.' : ''}</p>
+        <h4 class="section-title" style="margin-top:6px">Últimas llamadas</h4>
+        <table class="usage-table"><tbody>${recent}</tbody></table>
+        <button type="button" class="btn ghost sm" data-act="ai-usage-clear">${ui.aiKeyDel === 'usage' ? 'Toca otra vez para borrar el registro' : 'Borrar registro'}</button>
+      </div>
+    </details>`;
 }
 
 function keyEditRow(k) {
@@ -884,7 +921,7 @@ async function checkKey(form, provider, key) {
   try {
     const models = await listModels(provider, key);
     if (!models.length) throw new Error('La clave funciona, pero no tiene modelos de chat disponibles.');
-    return models.map(({ id, name }) => ({ id, name }));
+    return models.map(({ id, name, free, audio }) => ({ id, name, ...(free ? { free: true } : {}), ...(audio ? { audio: true } : {}) }));
   } catch (err) {
     keyFormBusy(form, false);
     keyFormError(form, err.message || 'No se pudo comprobar la clave.');
@@ -965,7 +1002,10 @@ function proposalCard(m, p) {
 
 function messageHtml(m) {
   if (m.role === 'user') return `<div class="msg user">${esc(m.text).replace(/\n/g, '<br>')}</div>`;
-  if (m.role === 'error') return `<div class="msg err" role="alert">${esc(m.text)}</div>`;
+  if (m.role === 'error') {
+    const last = ai.chat[ai.chat.length - 1]?.id === m.id;
+    return `<div class="msg err" role="alert">${esc(m.text)}${last && !ui.aiBusy ? `<div><button type="button" class="btn sm" data-act="ai-retry" data-m="${m.id}">Reintentar</button></div>` : ''}</div>`;
+  }
   const pending = (m.proposals || []).filter((p) => p.status === 'pending').length;
   return `
     <div class="msg bot">
@@ -983,16 +1023,20 @@ const SUGGESTIONS = [
 ];
 
 function modelPicker(pick) {
-  const groups = ai.keys.filter((k) => k.models?.length).map((k) => `
-    <optgroup label="${esc(keyLabel(k))}">
-      ${k.models.map((m) => `<option value="${k.id}::${esc(m.id)}" ${pick && pick.keyId === k.id && pick.model === m.id ? 'selected' : ''}>${esc(m.name)}</option>`).join('')}
-    </optgroup>`).join('');
+  const opt = (k, m) => `<option value="${k.id}::${esc(m.id)}" ${pick && pick.keyId === k.id && pick.model === m.id ? 'selected' : ''}>${esc(m.name)}${isFree(k.provider, m) ? ' · gratis' : ''}</option>`;
+  const groups = ai.keys.filter((k) => k.models?.length).map((k) => {
+    const free = k.models.filter((m) => isFree(k.provider, m));
+    const paid = k.models.filter((m) => !isFree(k.provider, m));
+    return `${free.length ? `<optgroup label="${esc(keyLabel(k))} · gratis">${free.map((m) => opt(k, m)).join('')}</optgroup>` : ''}
+      ${paid.length ? `<optgroup label="${esc(keyLabel(k))}${free.length ? ' · de pago' : ''}">${paid.map((m) => opt(k, m)).join('')}</optgroup>` : ''}`;
+  }).join('');
   const k = pick && keyById(pick.keyId);
   return `
     <div class="model-pick">
       ${k ? pIcon(k.provider) : ''}
       <select class="input" data-ai-model aria-label="Modelo">${groups}</select>
-    </div>`;
+    </div>
+    ${k && pick && isFree(k.provider, k.models.find((m) => m.id === pick.model)) ? `<p class="hint" style="margin-top:-8px">Modelo gratuito: tiene límites por minuto y por día${k.provider === 'google' ? ' (si tu proyecto de Google no tiene facturación activada)' : ''}.</p>` : ''}`;
 }
 
 function viewIa() {
@@ -1033,13 +1077,131 @@ function viewIa() {
     ${body}
   </main>
   ${pick ? `
+  ${composer()}` : ''}
+  ${nav('ia')}`;
+}
+
+function composer() {
+  if (ui.aiRec) {
+    return `
+    <div class="composer recording" role="group" aria-label="Grabando mensaje de voz">
+      <button type="button" class="icon-btn" data-act="ai-rec-cancel" aria-label="Descartar grabación">${icons.close}</button>
+      <div class="rec-bar"><span class="rec-dot" aria-hidden="true"></span><span data-rec-time class="num">${recTime()}</span>
+        <span class="rec-text" data-rec-text>${ui.aiRec.dictation ? esc(ui.aiRec.live || 'Habla, te escucho…') : 'Grabando…'}</span></div>
+      <button type="button" class="send" data-act="ai-rec-stop" aria-label="Terminar y transcribir">${icons.checkThin}</button>
+    </div>`;
+  }
+  const empty = !ui.aiDraft.trim();
+  const mic = !ui.aiBusy && voiceAvailable(ai.keys);
+  return `
   <form class="composer" data-form="ai-chat">
-    <textarea id="ai-input" name="msg" class="input" rows="1" maxlength="4000" placeholder="Escribe a tu asistente…" aria-label="Mensaje" enterkeyhint="send">${esc(ui.aiDraft)}</textarea>
+    <textarea id="ai-input" name="msg" class="input" rows="1" maxlength="4000" placeholder="${ui.aiTranscribing ? 'Transcribiendo tu audio…' : 'Escribe o graba un audio…'}" aria-label="Mensaje" enterkeyhint="send" ${ui.aiTranscribing ? 'disabled' : ''}>${esc(ui.aiDraft)}</textarea>
     ${ui.aiBusy
       ? `<button type="button" class="send" data-act="ai-stop" aria-label="Parar">${icons.stop}</button>`
-      : `<button type="submit" class="send" aria-label="Enviar">${icons.send}</button>`}
-  </form>` : ''}
-  ${nav('ia')}`;
+      : ui.aiTranscribing
+        ? '<span class="send busy" aria-label="Transcribiendo"><span class="spinner"></span></span>'
+        : `${mic ? `<button type="button" class="send mic" data-act="ai-rec" aria-label="Grabar mensaje de voz" ${empty ? '' : 'hidden'}>${icons.mic}</button>` : ''}
+           <button type="submit" class="send" aria-label="Enviar" ${empty && mic ? 'hidden' : ''}>${icons.send}</button>`}
+  </form>`;
+}
+
+function recTime() {
+  const s = Math.floor((Date.now() - (ui.aiRec?.startedAt || Date.now())) / 1000);
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+}
+
+let recTimer = null;
+function tickRec() {
+  const el = document.querySelector('[data-rec-time]');
+  if (el) el.textContent = recTime();
+  if (ui.aiRec && !ui.aiRec.dictation && Date.now() - ui.aiRec.startedAt >= MAX_SECONDS * 1000) {
+    toast('Máximo 3 minutos por audio.');
+    stopRecording();
+  }
+}
+
+async function beginRecording() {
+  if (ui.aiRec || ui.aiTranscribing) return;
+  const pick = currentPick(ai);
+  const k = canRecord() ? pickTranscriber(ai.keys, pick?.keyId) : null;
+  try {
+    if (k) {
+      ui.aiRec = await startRecording();
+      ui.aiRec.keyId = k.id;
+    } else {
+      const base = ui.aiDraft.trim();
+      ui.aiRec = startDictation((t) => {
+        if (!ui.aiRec) return;
+        ui.aiRec.live = t;
+        const el = document.querySelector('[data-rec-text]');
+        if (el) el.textContent = t || 'Habla, te escucho…';
+      }, (t) => {
+        const wasActive = !!ui.aiRec;
+        ui.aiRec = null;
+        clearInterval(recTimer);
+        if (wasActive && t) ui.aiDraft = base ? `${base} ${t}` : t;
+        render();
+        document.getElementById('ai-input')?.focus();
+      });
+      if (!ui.aiRec) { toast('Este navegador no permite dictar.'); return; }
+    }
+  } catch (err) {
+    toast(err.message || 'No se pudo grabar.');
+    return;
+  }
+  navigator.vibrate?.(10);
+  clearInterval(recTimer);
+  recTimer = setInterval(tickRec, 500);
+  render();
+}
+
+async function stopRecording() {
+  const rec = ui.aiRec;
+  if (!rec) return;
+  clearInterval(recTimer);
+  if (rec.dictation) { rec.stop(); return; } // onEnd pone el texto
+  ui.aiRec = null;
+  if (Date.now() - rec.startedAt < 700) { rec.cancel(); render(); toast('Mantén la grabación un poco más.'); return; }
+  ui.aiTranscribing = true;
+  render();
+  const k = keyById(rec.keyId);
+  try {
+    const blob = await rec.stop();
+    const out = await transcribeBlob(blob, k);
+    ai = addUsage(ai, { provider: k.provider, model: out.model, kind: 'voz', ...out.usage });
+    saveAi(ai);
+    if (!out.text) toast('No he entendido nada en el audio.');
+    else ui.aiDraft = ui.aiDraft.trim() ? `${ui.aiDraft.trim()} ${out.text}` : out.text;
+  } catch (err) {
+    toast(err?.message || 'No se pudo transcribir el audio.');
+  } finally {
+    ui.aiTranscribing = false;
+    if (route() === 'ia') {
+      render();
+      const input = document.getElementById('ai-input');
+      if (input) { input.focus({ preventScroll: true }); input.setSelectionRange(input.value.length, input.value.length); }
+    }
+  }
+}
+
+function cancelRecording() {
+  const rec = ui.aiRec;
+  if (!rec) return;
+  ui.aiRec = null;
+  clearInterval(recTimer);
+  rec.cancel();
+  render();
+}
+
+/** Con texto se ve Enviar; sin texto, el micrófono. Sin repintar para no perder el foco. */
+function syncComposerButtons(input) {
+  const form = input.closest('form');
+  const mic = form?.querySelector('.send.mic');
+  const send = form?.querySelector('button[type=submit]');
+  if (!mic || !send) return;
+  const empty = !input.value.trim();
+  mic.hidden = !empty;
+  send.hidden = empty;
 }
 
 function afterIaRender(focused, y) {
@@ -1060,12 +1222,12 @@ function growInput(el) {
   el.style.height = `${Math.min(el.scrollHeight, 160)}px`;
 }
 
-async function sendAi(raw) {
+async function sendAi(raw, retry = false) {
   const text = String(raw || '').trim();
   const pick = currentPick(ai);
   const k = pick && keyById(pick.keyId);
-  if (!text || ui.aiBusy || !k) return;
-  ai.chat.push({ id: uid(), role: 'user', text, at: new Date().toISOString() });
+  if ((!text && !retry) || ui.aiBusy || !k) return;
+  if (!retry) ai.chat.push({ id: uid(), role: 'user', text, at: new Date().toISOString() });
   ui.aiDraft = '';
   ui.aiBusy = true;
   ui.aiScroll = true;
@@ -1075,14 +1237,16 @@ async function sendAi(raw) {
   ui.aiAbort = controller;
   try {
     const out = await runAgent({ provider: k.provider, key: k.key, model: pick.model, state, today, chat: ai.chat, signal: controller.signal });
+    ai = addUsage(ai, { provider: k.provider, model: pick.model, ...out.usage });
     if (controller.signal.aborted) return;
     ai.chat.push({
       id: uid(), role: 'assistant', model: pick.model, at: new Date().toISOString(), proposals: out.proposals,
       text: out.text || (out.proposals.length ? '' : 'No he recibido respuesta. Prueba otra vez o con otro modelo.'),
     });
   } catch (err) {
+    if (err?.usage?.requests) ai = addUsage(ai, { provider: k.provider, model: pick.model, ...err.usage });
     if (err?.name === 'AbortError' || controller.signal.aborted) return;
-    ai.chat.push({ id: uid(), role: 'error', text: err?.message || 'Algo ha fallado al hablar con la IA.' });
+    ai.chat.push({ id: uid(), role: 'error', model: pick.model, text: err?.message || 'Algo ha fallado al hablar con la IA.' });
   } finally {
     if (ui.aiAbort === controller) {
       ui.aiBusy = false;
@@ -1142,6 +1306,7 @@ const aiActions = {
     toast(`Clave de ${providerName(k?.provider, true)} eliminada de este dispositivo.`);
   },
   'ai-new-chat': () => {
+    cancelRecording();
     ui.aiAbort?.abort();
     ui.aiAbort = null;
     ui.aiBusy = false;
@@ -1156,6 +1321,20 @@ const aiActions = {
     render();
   },
   'ai-suggest': (el) => sendAi(el.dataset.text),
+  'ai-retry': (el) => {
+    ai.chat = ai.chat.filter((x) => x.id !== el.dataset.m);
+    sendAi('', true);
+  },
+  'ai-rec': () => beginRecording(),
+  'ai-rec-stop': () => stopRecording(),
+  'ai-rec-cancel': () => cancelRecording(),
+  'ai-usage-clear': () => {
+    if (ui.aiKeyDel !== 'usage') { ui.aiKeyDel = 'usage'; renderSheet(); return; }
+    ai = { ...ai, usage: [] };
+    ui.aiKeyDel = null;
+    saveAi(ai);
+    renderSheet();
+  },
   'ai-apply': (el) => applyProposal(findProposal(el.dataset.m, el.dataset.p)),
   'ai-dismiss': (el) => {
     const p = findProposal(el.dataset.m, el.dataset.p);
@@ -1174,7 +1353,7 @@ const aiActions = {
 
 document.addEventListener('input', (e) => {
   if (e.target.matches?.('[data-key-input]')) onKeyInput(e.target);
-  if (e.target.id === 'ai-input') { ui.aiDraft = e.target.value; growInput(e.target); }
+  if (e.target.id === 'ai-input') { ui.aiDraft = e.target.value; growInput(e.target); syncComposerButtons(e.target); }
 });
 document.addEventListener('change', (e) => {
   if (e.target.matches?.('[data-key-provider]')) {
@@ -1542,7 +1721,8 @@ document.addEventListener('pointerdown', (e) => {
   }, true));
 document.addEventListener('contextmenu', (e) => { if (e.target.closest('[data-press]')) e.preventDefault(); });
 
-window.addEventListener('hashchange', () => { closeSheet(); render(); window.scrollTo(0, 0); });
+window.addEventListener('hashchange', () => { if (route() !== 'ia') cancelRecording(); closeSheet(); render(); window.scrollTo(0, 0); });
+document.addEventListener('toggle', (e) => { if (e.target.matches?.('[data-usage]')) ui.aiUsageOpen = e.target.open; }, true);
 window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); ui.installEvent = e; });
 window.addEventListener('storage', (e) => {
   if (e.key === 'entropia:v1') { state = load(); render(); }

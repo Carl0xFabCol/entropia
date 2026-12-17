@@ -34,9 +34,44 @@ export function maskKey(raw) {
 }
 
 const KEY = 'entropia:ia';
+const USAGE_MAX = 1000;
+
+/** Apunta una llamada en el registro de consumo. */
+export function addUsage(ai, { provider, model, kind = 'chat', input = 0, output = 0, cost = null, requests = 1 }) {
+  if (!input && !output && !requests) return ai;
+  const entry = { at: new Date().toISOString(), provider, model, kind, input, output, requests };
+  if (typeof cost === 'number') entry.cost = cost;
+  return { ...ai, usage: [...(ai.usage || []), entry].slice(-USAGE_MAX) };
+}
+
+/** Totales por modelo y por periodo (hoy, últimos 30 días, todo). */
+export function usageSummary(usage, now = new Date()) {
+  const local = (d) => `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
+  const day = local(now);
+  const month = new Date(now - 30 * 864e5).toISOString();
+  const zero = () => ({ input: 0, output: 0, requests: 0, cost: 0, hasCost: false });
+  const add = (acc, u) => {
+    acc.input += u.input || 0;
+    acc.output += u.output || 0;
+    acc.requests += u.requests || 1;
+    if (typeof u.cost === 'number') { acc.cost += u.cost; acc.hasCost = true; }
+  };
+  const today = zero(); const last30 = zero(); const all = zero();
+  const byModel = new Map();
+  for (const u of usage || []) {
+    add(all, u);
+    if (u.at >= month) add(last30, u);
+    if (local(new Date(u.at)) === day) add(today, u);
+    const k = `${u.provider}|${u.model}`;
+    if (!byModel.has(k)) byModel.set(k, { provider: u.provider, model: u.model, ...zero() });
+    add(byModel.get(k), u);
+  }
+  const models = [...byModel.values()].sort((a, b) => (b.input + b.output) - (a.input + a.output));
+  return { today, last30, all, models };
+}
 
 export function emptyAi() {
-  return { keys: [], pick: null, chat: [] };
+  return { keys: [], pick: null, chat: [], usage: [] };
 }
 
 export function loadAi(storage = globalThis.localStorage) {
@@ -47,6 +82,7 @@ export function loadAi(storage = globalThis.localStorage) {
       keys: Array.isArray(raw.keys) ? raw.keys.filter((k) => k && PROVIDERS[k.provider] && typeof k.key === 'string') : [],
       pick: raw.pick && typeof raw.pick === 'object' ? raw.pick : null,
       chat: Array.isArray(raw.chat) ? raw.chat.slice(-80) : [],
+      usage: Array.isArray(raw.usage) ? raw.usage.slice(-USAGE_MAX) : [],
     };
   } catch {
     return emptyAi();
@@ -55,7 +91,7 @@ export function loadAi(storage = globalThis.localStorage) {
 
 export function saveAi(ai, storage = globalThis.localStorage) {
   try {
-    storage.setItem(KEY, JSON.stringify({ ...ai, chat: ai.chat.slice(-80) }));
+    storage.setItem(KEY, JSON.stringify({ ...ai, chat: ai.chat.slice(-80), usage: (ai.usage || []).slice(-USAGE_MAX) }));
     return true;
   } catch {
     return false;
@@ -83,7 +119,7 @@ export function preferredModel(provider, models) {
     openrouter: [/^anthropic\/claude-sonnet/, /^google\/gemini-.*flash/, /^openai\/gpt-.*mini/],
     anthropic: [/sonnet/, /haiku/],
     openai: [/^gpt-[\d.]+-mini$/, /^gpt-[\d.]+$/, /mini/],
-    google: [/flash$/, /flash/],
+    google: [/^gemini-flash-latest$/, /^gemini-[\d.]+-flash(-preview)?$/, /flash(?!-lite)/, /flash/],
   }[provider] || [];
   for (const re of prefs) {
     const hit = ids.find((id) => re.test(id));

@@ -399,3 +399,23 @@ nav.tabs.four .inner { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .composer .send { width: 48px; height: 48px; border-radius: 24px; border: 0; background: var(--amber); color: #0E0D0C; display: flex; align-items: center; justify-content: center; flex-shrink: 0; }
 .composer .send svg { width: 20px; height: 20px; }
 .sheet form.key-row { flex-direction: row; gap: 12px; }
+
+/* ——— Voz y consumo ——— */
+.composer .send.mic { background: var(--surface-2); color: var(--text); border: 1px solid var(--line-2); }
+.composer .send.busy { background: var(--surface-2); }
+.spinner { width: 18px; height: 18px; border-radius: 50%; border: 2px solid var(--line-2); border-top-color: var(--amber); animation: spin 0.8s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.composer.recording { align-items: center; }
+.rec-bar { flex: 1; min-width: 0; height: 48px; display: flex; align-items: center; gap: 10px; padding: 0 14px; border-radius: 16px; border: 1px solid var(--amber); background: var(--surface); }
+.rec-dot { width: 10px; height: 10px; border-radius: 5px; background: #FF5A4A; flex-shrink: 0; animation: blink 1.2s infinite ease-in-out; }
+.rec-text { color: var(--muted); font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.usage { border: 1px solid var(--line); border-radius: 12px; background: var(--surface); padding: 0 14px; }
+.usage summary { cursor: pointer; min-height: 48px; display: flex; align-items: center; font-size: 14px; font-weight: 600; list-style: none; }
+.usage summary::-webkit-details-marker { display: none; }
+.usage summary::after { content: ''; margin-left: auto; width: 7px; height: 7px; border-right: 2px solid var(--muted); border-bottom: 2px solid var(--muted); transform: rotate(-45deg); transition: transform 0.2s; }
+.usage[open] summary::after { transform: rotate(45deg); }
+.usage > .stack { padding-bottom: 14px; }
+.usage-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.usage-table td { padding: 6px 0; border-top: 1px solid var(--line); vertical-align: top; overflow-wrap: anywhere; }
+.usage-table td + td { padding-left: 10px; text-align: right; white-space: nowrap; color: var(--muted); }
+.usage-table .hint { font-size: 11px; }
