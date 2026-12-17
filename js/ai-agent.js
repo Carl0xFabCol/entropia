@@ -483,10 +483,14 @@ export async function runAgent({ provider, key, model, state, today, chat, signa
   const proposals = [];
   const texts = [];
   const usage = { input: 0, output: 0, cost: null, requests: 0 };
+  const seen = new Set();
+  let noTools = false;
   for (let step = 0; step < maxSteps; step++) {
+    // El último paso, o si repite llamadas, se le pide que conteste ya con texto.
+    if (step === maxSteps - 1) noTools = true;
     let res;
     try {
-      res = await ad.send(conv, { key, model, tools: TOOLS, signal, provider });
+      res = await ad.send(conv, { key, model, tools: TOOLS, signal, provider, noTools });
     } catch (err) {
       err.usage = usage;
       // Si ya había propuesto algo, no se pierde por un fallo en el paso siguiente.
@@ -501,8 +505,15 @@ export async function runAgent({ provider, key, model, state, today, chat, signa
     usage.output += res.usage?.output || 0;
     if (typeof res.usage?.cost === 'number') usage.cost = (usage.cost || 0) + res.usage.cost;
     if (res.text?.trim()) texts.push(res.text.trim());
-    if (!res.calls.length) break;
+    if (!res.calls.length || noTools) break;
+    let repeated = false;
     const results = res.calls.map((c) => {
+      const sig = `${c.name}:${JSON.stringify(c.args)}`;
+      if (seen.has(sig)) {
+        repeated = true;
+        return { ...c, result: { error: 'Ya hiciste esta misma llamada y tienes su resultado. No la repitas: responde ya a la persona con texto.' } };
+      }
+      seen.add(sig);
       const cur = getState();
       if (c.name === 'leer_dias') return { ...c, result: readDays(cur, c.args.desde, c.args.hasta, today) };
       const d = describe(cur, c.name, c.args, today);
@@ -517,7 +528,10 @@ export async function runAgent({ provider, key, model, state, today, chat, signa
       return { ...c, result: { ok: true, estado: 'Tarjeta mostrada en el chat con «Aplicar» y «Descartar»; la persona decidirá.' } };
     });
     ad.addResults(conv, res.raw, results);
-    if (step === maxSteps - 1) texts.push('(He parado aquí para no dar demasiadas vueltas.)');
+    if (repeated) noTools = true;
+  }
+  if (!texts.length && !proposals.length) {
+    texts.push('Este modelo no ha escrito ninguna respuesta (algunos solo saben usar herramientas). Prueba con otro modelo.');
   }
   return { text: texts.join('\n\n'), proposals, usage };
 }

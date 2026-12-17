@@ -70,6 +70,9 @@ export function friendly(status, body, provider = 'El proveedor', after = null) 
 
 const byNewest = (a, b) => (b.created || 0) - (a.created || 0) || b.id.localeCompare(a.id, 'en', { numeric: true });
 
+/** Modelos que solo saben llamar herramientas y nunca escriben texto: no sirven para conversar. */
+export const toolOnly = (m) => /toolcall/i.test(m.id || '') || /constrained (decoding|to the tools)/i.test(m.description || '');
+
 /**
  * ¿Se puede usar gratis? OpenRouter lo dice en el precio (y en el sufijo :free).
  * Google no publica precios en la API: Flash, Flash-Lite y Gemma tienen nivel gratuito
@@ -88,7 +91,7 @@ export async function listModels(provider, key, signal) {
     await call('https://openrouter.ai/api/v1/key', { headers: { Authorization: `Bearer ${key}` }, signal }, 'OpenRouter');
     const body = await call('https://openrouter.ai/api/v1/models', { signal }, 'OpenRouter');
     return (body?.data || [])
-      .filter((m) => (m.supported_parameters || []).includes('tools'))
+      .filter((m) => (m.supported_parameters || []).includes('tools') && !toolOnly(m))
       .map((m) => ({
         id: m.id, name: m.name || m.id, created: m.created,
         free: Number(m.pricing?.prompt) === 0 && Number(m.pricing?.completion) === 0,
@@ -137,7 +140,7 @@ function anthropicHeaders(key) {
 
 const openaiStyle = (url, extraHeaders = {}) => ({
   start: (system, history) => [{ role: 'system', content: system }, ...history.map((m) => ({ role: m.role, content: m.text }))],
-  async send(conv, { key, model, tools, signal, provider }) {
+  async send(conv, { key, model, tools, signal, provider, noTools = false }) {
     const body = await call(url, {
       method: 'POST',
       headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json', ...extraHeaders },
@@ -145,6 +148,7 @@ const openaiStyle = (url, extraHeaders = {}) => ({
         model,
         messages: conv,
         tools: tools.map((t) => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.parameters } })),
+        ...(noTools ? { tool_choice: 'none' } : {}),
       }),
       signal,
     }, provider);
@@ -162,7 +166,7 @@ const openaiStyle = (url, extraHeaders = {}) => ({
 
 const anthropic = {
   start: (system, history) => ({ system, messages: history.map((m) => ({ role: m.role, content: m.text })) }),
-  async send(conv, { key, model, tools, signal }) {
+  async send(conv, { key, model, tools, signal, noTools = false }) {
     const body = await call('https://api.anthropic.com/v1/messages', {
       method: 'POST',
       headers: anthropicHeaders(key),
@@ -172,6 +176,7 @@ const anthropic = {
         system: conv.system,
         messages: conv.messages,
         tools: tools.map((t) => ({ name: t.name, description: t.description, input_schema: t.parameters })),
+        ...(noTools ? { tool_choice: { type: 'none' } } : {}),
       }),
       signal,
     }, 'Anthropic');
@@ -194,7 +199,7 @@ const google = {
     systemInstruction: { parts: [{ text: system }] },
     contents: history.map((m) => ({ role: m.role === 'assistant' ? 'model' : 'user', parts: [{ text: m.text }] })),
   }),
-  async send(conv, { key, model, tools, signal }) {
+  async send(conv, { key, model, tools, signal, noTools = false }) {
     const body = await call(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
       method: 'POST',
       headers: { 'x-goog-api-key': key, 'Content-Type': 'application/json' },
@@ -202,6 +207,7 @@ const google = {
         systemInstruction: conv.systemInstruction,
         contents: conv.contents,
         tools: [{ functionDeclarations: tools.map((t) => ({ name: t.name, description: t.description, parameters: t.parameters })) }],
+        ...(noTools ? { toolConfig: { functionCallingConfig: { mode: 'NONE' } } } : {}),
       }),
       signal,
     }, 'Google');

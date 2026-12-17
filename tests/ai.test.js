@@ -288,3 +288,28 @@ test('comprobación de modelos gratuitos', async () => {
   assert.equal(h.ok, false);
   assert.equal(h.limited, true);
 });
+
+test('un modelo que solo llama herramientas no se queda en bucle', async () => {
+  const s = upsertItem(emptyState(), habit());
+  const sent = [];
+  globalThis.fetch = async (u, o) => {
+    const body = JSON.parse(o.body);
+    sent.push(body);
+    if (body.tool_choice === 'none') return { ok: true, status: 200, json: async () => ({ choices: [{ message: { content: 'Esta semana vas al 80 %.' } }] }) };
+    return { ok: true, status: 200, json: async () => ({ choices: [{ message: { content: null, tool_calls: [{ id: `c${sent.length}`, type: 'function', function: { name: 'leer_dias', arguments: '{"desde":"2026-12-14","hasta":"2026-12-17"}' } }] } }] }) };
+  };
+  const out = await runAgent({ provider: 'openrouter', key: 'k', model: 'm', state: s, today: TODAY, chat: [{ role: 'user', text: '¿qué tal la semana?' }] });
+  assert.equal(out.text, 'Esta semana vas al 80 %.');
+  assert.equal(sent.length, 3); // llamada, repetición detectada, respuesta forzada sin herramientas
+  // Si ni así escribe, se dice claramente.
+  globalThis.fetch = async () => ({ ok: true, status: 200, json: async () => ({ choices: [{ message: { content: null, tool_calls: [{ id: 'x', type: 'function', function: { name: 'leer_dias', arguments: '{"desde":"2026-12-14","hasta":"2026-12-17"}' } }] } }] }) });
+  const out2 = await runAgent({ provider: 'openrouter', key: 'k', model: 'm', state: s, today: TODAY, chat: [{ role: 'user', text: 'hola' }] });
+  assert.match(out2.text, /Prueba con otro modelo/);
+});
+
+test('se descartan los modelos que solo saben usar herramientas', async () => {
+  const { toolOnly } = await import('../js/ai-providers.js');
+  assert.ok(toolOnly({ id: 'scaledown/toolcall-fast:free' }));
+  assert.ok(toolOnly({ id: 'x/y', description: 'It is constrained to the tools you provide' }));
+  assert.ok(!toolOnly({ id: 'google/gemma-4-31b-it:free', description: 'Open model' }));
+});

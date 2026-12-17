@@ -13,7 +13,7 @@ import { icons } from './icons.js';
 import * as reminders from './reminders.js';
 import { makeBackup, backupFileName, readBackup, summarize, isEmpty } from './backup.js';
 import { PROVIDERS, providerName, detectProvider, maskKey, loadAi, saveAi, clearAi, currentPick, preferredModel, addUsage, usageSummary } from './ai-keys.js';
-import { listModels, isFree } from './ai-providers.js';
+import { listModels, isFree, toolOnly } from './ai-providers.js';
 import { MAX_SECONDS, canRecord, pickTranscriber, voiceAvailable, startRecording, transcribeBlob, startDictation } from './ai-voice.js';
 import { runAgent, apply as applyAi, diffPatch, applyPatch, CONFIRM_MODES } from './ai-agent.js';
 import { providerIcons } from './provider-icons.js';
@@ -694,7 +694,7 @@ function sheetSettings() {
     ${ui.installEvent ? '<button type="button" class="btn block" data-act="install">Instalar Entropía</button>' : ''}
     ${iosHint ? '<p class="hint">Para instalarla en iPhone: botón Compartir y luego «Añadir a pantalla de inicio».</p>' : ''}
     <button type="button" class="btn danger block" data-act="wipe">${ui.confirmWipe === 'all' ? 'Toca otra vez para borrar todo' : 'Borrar todos los datos'}</button>
-    <p class="hint" style="text-align:center">Entropía 0.7 · datos locales</p>
+    <p class="hint" style="text-align:center">Entropía 0.7.1 · datos locales</p>
   </div>`;
 }
 
@@ -871,7 +871,7 @@ async function maintainModels() {
   ui.aiMaintaining = true;
   try {
     for (const k of [...ai.keys]) {
-      const stale = !k.fetchedAt || Date.now() - Date.parse(k.fetchedAt) > 24 * 3600e3 || (k.models || []).some((m) => !m.tags);
+      const stale = !k.fetchedAt || Date.now() - Date.parse(k.fetchedAt) > 24 * 3600e3 || (k.models || []).some((m) => !m.tags || toolOnly(m));
       if (!stale) continue;
       try {
         const models = slimModels(k.provider, await listModels(k.provider, k.key));
@@ -920,6 +920,7 @@ function sheetModels() {
   const rows = [];
   for (const k of keys) {
     for (const m of k.models || []) {
+      if (toolOnly(m)) continue;
       const free = isFree(k.provider, m);
       const h = health(k, m);
       if (ui.aiOnlyFree && !free) continue;
@@ -1223,7 +1224,7 @@ function modelBar(pick) {
   return `
     <div class="model-bar">
       <button type="button" class="pbtn" data-act="ai-prov-open" aria-label="Filtrar por proveedor: ${esc(fk ? keyLabel(fk) : 'todos')}">
-        ${fk ? pIcon(fk.provider) : k ? pIcon(k.provider) : ''}<span class="pcaret" aria-hidden="true"></span>
+        ${k ? pIcon(k.provider) : fk ? pIcon(fk.provider) : ''}<span class="pcaret" aria-hidden="true"></span>
       </button>
       <button type="button" class="model-btn" data-act="ai-models-open" aria-label="Cambiar de modelo (ahora ${esc(m?.name || pick?.model || '')})">
         <span class="body">
