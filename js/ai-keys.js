@@ -71,7 +71,7 @@ export function usageSummary(usage, now = new Date()) {
 }
 
 export function emptyAi() {
-  return { keys: [], pick: null, chat: [], usage: [] };
+  return { keys: [], pick: null, chat: [], usage: [], health: {} };
 }
 
 export function loadAi(storage = globalThis.localStorage) {
@@ -83,6 +83,7 @@ export function loadAi(storage = globalThis.localStorage) {
       pick: raw.pick && typeof raw.pick === 'object' ? raw.pick : null,
       chat: Array.isArray(raw.chat) ? raw.chat.slice(-80) : [],
       usage: Array.isArray(raw.usage) ? raw.usage.slice(-USAGE_MAX) : [],
+      health: raw.health && typeof raw.health === 'object' ? raw.health : {},
     };
   } catch {
     return emptyAi();
