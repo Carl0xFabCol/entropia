@@ -1,6 +1,6 @@
 // Reglas de Entropía, sin DOM: qué toca cada día, cuánto se cumplió y de qué color se pinta.
 import { addDays, fromKey, weekday, range, shortDate } from './dates.js';
-import { parseRepo } from './github.js';
+import { reposOf } from './github.js';
 
 /** Paletas de cinco pasos: [nada, bajo, medio, alto, perfecto]. La vista general usa siempre ámbar. */
 export const PALETTES = {
@@ -83,8 +83,7 @@ export function projectRepos(state, projectId = null) {
   const out = new Set();
   for (const p of state.projects || []) {
     if (projectId && p.id !== projectId) continue;
-    const r = parseRepo(p.links?.repo);
-    if (r) out.add(lower(r));
+    for (const r of reposOf(p)) out.add(lower(r));
   }
   return out;
 }

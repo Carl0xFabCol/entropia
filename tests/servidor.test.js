@@ -116,3 +116,10 @@ test('cliente de la app: sincroniza con el servidor de principio a fin', async (
   assert.equal(cleanUrl('mi-servidor.workers.dev/'), 'https://mi-servidor.workers.dev');
   assert.equal(cleanUrl('http://ejemplo.com'), null);
 });
+
+test('projectFor encuentra proyectos con varios repos, por repo o por la carpeta del repo', () => {
+  const s = { projects: [{ id: 'p9', name: 'Entropía', repos: ['Carl0xFabCol/entropia', 'Carl0xFabCol/entropia-servidor'] }] };
+  assert.equal(projectFor(s, { repo: 'carl0xfabcol/entropia-servidor' }).id, 'p9');
+  assert.equal(projectFor(s, { cwd: 'C:\\Users\\x\\entropia-servidor' }).id, 'p9');
+  assert.equal(projectFor(s, { cwd: '/tmp/otra' }), null);
+});

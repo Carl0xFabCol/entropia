@@ -18,7 +18,7 @@ import { CAT_COLORS, OTHER, CAT_MAX, categories, catColor as moneyColor, setCate
 import { dayMarkdown, weekMarkdown, weekId } from './export-md.js';
 import { vaultSupported, writeToVault, bridgeFolder, readText, writeText } from './vault.js';
 import { STATE_FILE, INBOX_FILE, parseInbox, inboxText, stateFileText, applyOps, describeOp } from './bridge.js';
-import { loadGithub, saveGithub, syncGithub, githubProjects, parseRepo, whoAmI, scanYears, importHistory } from './github.js';
+import { loadGithub, saveGithub, syncGithub, githubProjects, whoAmI, scanYears, importHistory, reposOf, cleanRepo, projectsWithRepo, loadRepoCache, saveRepoCache, listRepos, fetchRepoDetail, importRepo, linkRepo, unlinkRepo, IMPORT_DEFAULTS } from './github.js';
 import { CARDS, CARD_NAMES, NEWS_SOURCES, TOPIC_MAX, panelConfig, loadPanelCache, savePanelCache, cleanGhUser, fetchRecentRepos, repoStats, heatLevel, agentStats, isActive, sessionMins, tokensOf, shortTokens, shortMinutes, fetchNews, newsKey } from './panel.js';
 import { loadRemote, saveRemote, remoteOn, cleanUrl, syncRemote, sendMessage, deleteMessage, TOOL_NAMES, lastSessionByProject, sessionMinutes } from './remote.js';
 import { SERVER_URL } from './config.js';
@@ -129,6 +129,8 @@ function route() {
   if (r === 'ia') return state.settings.ai ? 'ia' : 'hoy';
   if (r === 'objetivos') return 'proyectos';
   if (r === 'panel' || r.startsWith('panel/')) return 'panel';
+  if (r === 'repos') return 'repos';
+  if (r.startsWith('repo/')) return 'repo';
   return ['hoy', 'mapa', 'proyectos', 'semana', 'finanzas'].includes(r) ? r : 'hoy';
 }
 
@@ -219,8 +221,8 @@ function taskRow(it, key, value, editable) {
 
 function nav(current) {
   const tab = (id, label, icon) =>
-    `<a href="#${id}" ${current === id || (id === 'proyectos' && current === 'semana') || (id === 'panel' && current === 'finanzas') ? 'aria-current="page"' : ''}>${icon}${label}</a>`;
-  const fab = current === 'ia' || current === 'panel' ? ''
+    `<a href="#${id}" ${current === id || (id === 'proyectos' && (current === 'semana' || current === 'repos')) || (id === 'panel' && current === 'finanzas') ? 'aria-current="page"' : ''}>${icon}${label}</a>`;
+  const fab = current === 'ia' || current === 'panel' || current === 'repos' ? ''
     : current === 'finanzas'
       ? ui.finKind === 'patrimonio'
         ? `<button type="button" class="fab" data-act="new-asset" aria-label="Añadir activo o deuda">${icons.plus}</button>`
@@ -790,8 +792,9 @@ function projectLanes(p) {
 
 function projectBlock(p, sortItems) {
   const act = activityText(p);
-  const links = Object.entries(p.links || {}).filter(([, u]) => safeUrl(u))
-    .map(([k, u]) => `<a class="tag link-tag" href="${esc(safeUrl(u))}" target="_blank" rel="noopener">${icons.link}${LINK_LABELS[k] || 'Enlace'}</a>`).join('');
+  const links = reposOf(p).map((r) => `<a class="tag link-tag" href="${repoHref(r)}">${icons.github}<span class="mono">${esc(r.split('/')[1])}</span></a>`).join('')
+    + Object.entries(p.links || {}).filter(([k, u]) => k !== 'repo' && safeUrl(u))
+      .map(([k, u]) => `<a class="tag link-tag" href="${esc(safeUrl(u))}" target="_blank" rel="noopener">${icons.link}${LINK_LABELS[k] || 'Enlace'}</a>`).join('');
   const ms = (state.milestones || []).filter((m) => m.projectId === p.id)
     .sort((a, b) => (!!a.done - !!b.done) || String(a.date || '9999').localeCompare(String(b.date || '9999')));
   const items = sortItems(state.items.filter((i) => !i.archived && i.projectId === p.id));
@@ -810,7 +813,7 @@ function projectBlock(p, sortItems) {
         <button type="button" class="link-btn" data-act="new-ms" data-project="${p.id}">+ Hito</button>
         <button type="button" class="link-btn" data-act="new-item" data-project="${p.id}" data-goal="${p.goalId || ''}">+ Tarea</button>
         <button type="button" class="link-btn" data-act="new-win" data-day="${today}" data-project="${p.id}">+ Logro</button>
-        ${parseRepo(p.links?.repo) ? `<button type="button" class="link-btn" data-act="gh-sync" ${ui.ghBusy ? 'disabled' : ''}>${ui.ghBusy ? 'Trayendo de GitHub…' : 'Traer de GitHub'}</button>` : ''}
+        ${reposOf(p).length ? `<button type="button" class="link-btn" data-act="gh-sync" ${ui.ghBusy ? 'disabled' : ''}>${ui.ghBusy ? 'Trayendo de GitHub…' : 'Traer de GitHub'}</button>` : ''}
       </div>
     </div>`;
 }
@@ -869,6 +872,7 @@ function viewProyectos() {
         <button type="button" class="icon-btn" data-act="new-goal" aria-label="Nuevo objetivo">${icons.plus}</button>
       </div>
     </header>
+    ${projectsSeg('proyectos')}
     ${goalCards}
     ${looseCard}
     ${!state.goals.length ? `<div class="card empty"><p>Un objetivo agrupa proyectos y tareas, y tiene su propio mapa. Un proyecto tiene hitos y logros.</p>
@@ -1443,9 +1447,13 @@ function sheetProject({ id, goalId }) {
       <div class="label">Objetivo</div>
       ${goalSelect('p-goal', g)}
     </div>
-    <details class="field" ${p && Object.values(p.links || {}).some(Boolean) ? 'open' : ''}>
+    <div class="field">
+      <label for="p-repos">Repositorios de GitHub</label>
+      <textarea id="p-repos" name="repos" class="input note" rows="2" placeholder="dueño/repo (uno por línea)" autocomplete="off" spellcheck="false">${esc((p ? reposOf(p) : []).join('\n'))}</textarea>
+      <p class="hint">También puedes elegirlos en Proyectos › Repositorios.</p>
+    </div>
+    <details class="field" ${p && Object.entries(p.links || {}).some(([k, v]) => k !== 'repo' && v) ? 'open' : ''}>
       <summary class="label">Enlaces (opcional)</summary>
-      ${link('repo', 'Repositorio', 'https://github.com/…')}
       ${link('obsidian', 'Nota o carpeta de Obsidian', 'obsidian://open?vault=…')}
       ${link('claude', 'Proyecto o sesión de Claude', 'https://claude.ai/…')}
     </details>
@@ -1677,7 +1685,7 @@ function sheetRestore(sh) {
 function renderSheet() {
   const s = ui.sheet;
   if (!s) { sheetRoot.innerHTML = ''; return; }
-  const body = { item: sheetItem, goal: sheetGoal, project: sheetProject, milestone: sheetMilestone, win: sheetWin, money: sheetMoney, asset: sheetAsset, cats: sheetCats, qty: sheetQty, settings: sheetSettings, modes: sheetModes, restore: sheetRestore, 'ai-models': sheetModels, 'ai-prov': sheetProviders, 'ai-history': sheetHistory, 'ai-memory': sheetMemory, sessions: sheetSessions, entrar: sheetEntrar, datos: sheetDatos, cuenta: sheetCuenta, 'panel-cards': sheetPanelCards, 'panel-news': sheetPanelNews }[s.type](s);
+  const body = { item: sheetItem, goal: sheetGoal, project: sheetProject, milestone: sheetMilestone, win: sheetWin, money: sheetMoney, asset: sheetAsset, cats: sheetCats, qty: sheetQty, settings: sheetSettings, modes: sheetModes, restore: sheetRestore, 'ai-models': sheetModels, 'ai-prov': sheetProviders, 'ai-history': sheetHistory, 'ai-memory': sheetMemory, sessions: sheetSessions, entrar: sheetEntrar, datos: sheetDatos, cuenta: sheetCuenta, 'panel-cards': sheetPanelCards, 'panel-news': sheetPanelNews, 'repo-add': sheetRepoAdd }[s.type](s);
   const wasOpen = !!sheetRoot.firstElementChild;
   // Al repintar una hoja abierta se conserva dónde estaba el scroll.
   const prev = wasOpen && sheetRoot.querySelector('.sheet');
@@ -2661,9 +2669,28 @@ const aiActions = {
   'gh-new-project': (el) => {
     const repo = el.dataset.repo;
     if (!repo) return;
-    commit(upsertProject(state, { id: uid(), name: repo.split('/')[1] || repo, goalId: null, links: { repo: `https://github.com/${repo}` }, archived: false, created: today }));
+    commit(upsertProject(state, { id: uid(), name: repo.split('/')[1] || repo, goalId: null, links: {}, repos: [repo], archived: false, created: today }));
     toast(`Proyecto «${repo.split('/')[1] || repo}» creado con su historial.`);
     if (ui.sheet?.type === 'settings') renderSheet();
+  },
+  'repo-filter': (el) => { ui.repoFilter = el.dataset.f; render(); },
+  'repo-select': () => { ui.repoSel = ui.repoSel ? null : new Set(); render(); },
+  'repo-pick': (el) => {
+    if (!ui.repoSel) return;
+    if (el.checked) ui.repoSel.add(el.dataset.repo); else ui.repoSel.delete(el.dataset.repo);
+    render();
+  },
+  'repo-add': (el) => openSheet({ type: 'repo-add', repos: [el.dataset.repo], where: 'new' }),
+  'repo-add-sel': (el) => { if (ui.repoSel?.size) openSheet({ type: 'repo-add', repos: [...ui.repoSel], where: el.dataset.where }); },
+  'repos-reload': () => runRepos({ quiet: false }),
+  'repo-reload': (el) => runRepoDetail(el.dataset.repo),
+  'repo-tab': (el) => { ui.repoTab = el.dataset.tab; render(); },
+  'repo-unlink': (el) => {
+    const pid = el.dataset.project;
+    if (ui.repoUnlink !== pid) { ui.repoUnlink = pid; render(); return; }
+    ui.repoUnlink = null;
+    commit(unlinkRepo(state, pid, el.dataset.repo));
+    toast('Repo quitado del proyecto. Lo que se trajo se queda.');
   },
   'gh-token-clear': () => { gh = { ...gh, token: '', login: '' }; saveGithub(gh); renderSheet(); },
   'ai-retry': (el) => {
@@ -2712,6 +2739,18 @@ document.addEventListener('input', (e) => {
 });
 document.addEventListener('change', (e) => {
 });
+document.addEventListener('input', (e) => {
+  if (!e.target.matches?.('[data-repo-search]')) return;
+  ui.repoQuery = e.target.value;
+  filterRepoRows();
+});
+function filterRepoRows() {
+  const q = (ui.repoQuery || '').trim().toLowerCase();
+  let shown = 0;
+  document.querySelectorAll('.repo-row').forEach((r) => { const on = !q || r.dataset.search.includes(q); r.hidden = !on; if (on) shown++; });
+  const none = document.querySelector('[data-repo-none]');
+  if (none) none.hidden = shown > 0 || !document.querySelector('.repo-row');
+}
 document.addEventListener('cs-change', (e) => {
   const cs = e.target;
   if (cs.dataset.cs === 'key-provider') {
@@ -2955,7 +2994,7 @@ function githubSection() {
   const list = githubProjects(state);
   const rows = list.length
     ? `<ul class="backup-sum">${list.map(({ project, repo }) => `<li>${esc(project.name)} · <span class="mono">${esc(repo)}</span></li>`).join('')}</ul>`
-    : '<p class="hint">Ningún proyecto tiene enlazado un repositorio de GitHub. Añádelo al editar el proyecto.</p>';
+    : '<p class="hint">Ningún proyecto tiene enlazado un repositorio de GitHub. Añádelo desde Proyectos › Repositorios o al editar el proyecto.</p>';
   const token = gh.token
     ? `<div class="setting"><div><div style="font-weight:600">Token guardado</div><div class="hint">${gh.login ? `Solo tus commits (${esc(gh.login)}).` : 'Se comprobará en la próxima sincronización.'}</div></div>
         <button type="button" class="btn ghost sm" data-act="gh-token-clear">Quitar</button></div>`
@@ -2969,7 +3008,7 @@ function githubSection() {
     <p class="hint">Trae los commits y los PR fusionados de los repositorios de tus proyectos y los apunta como logros: uno por PR y uno por día con commits. Se mira sola cada pocas horas al abrir la app.</p>
     ${rows}
     ${token}
-    <p class="hint">Sin token solo ve repositorios públicos y cuenta los commits de todos. Para privados, crea un token «fine-grained» de solo lectura (Contents y Pull requests). Se guarda solo en este dispositivo y no va en la copia.</p>
+    <p class="hint">Sin token solo ve repositorios públicos y cuenta los commits de todos. Para privados, crea un token «fine-grained» de solo lectura con «All repositories» y permisos Contents, Pull requests, Issues y Actions (para verlo todo en Proyectos › Repositorios). Se guarda solo en este dispositivo y no va en la copia.</p>
     ${gh.at ? `<p class="hint">Última vez: ${timeAgo(gh.at)}${gh.error ? ` · ${esc(gh.error)}` : ''}.</p>` : ''}
     <button type="button" class="btn block" data-act="gh-sync" ${ui.ghBusy || !list.length ? 'disabled' : ''}>${ui.ghBusy ? 'Trayendo…' : 'Traer actividad ahora'}</button>
     ${githubHistory()}
@@ -3035,6 +3074,367 @@ async function runGithubImport() {
     if (ui.sheet?.type === 'settings') renderSheet();
     toast(note);
   }
+}
+
+// ——— Repositorios (pestaña de Proyectos) ———
+let repoCache = loadRepoCache();
+const repoWho = () => (gh.token ? `t:${gh.login || ''}` : `u:${ghWho()}`);
+const LANG_COLORS = {
+  JavaScript: '#F1E05A', TypeScript: '#3178C6', Python: '#3572A5', HTML: '#E34C26', CSS: '#663399', Shell: '#89E051', Go: '#00ADD8',
+  Rust: '#DEA584', Java: '#B07219', Kotlin: '#A97BFF', Swift: '#F05138', 'C#': '#178600', 'C++': '#F34B7D', C: '#555555', Ruby: '#701516',
+  PHP: '#4F5D95', Dart: '#00B4AB', Vue: '#41B883', Svelte: '#FF3E00', Astro: '#FF5A03', 'Jupyter Notebook': '#DA5B0B', Lua: '#000080', SCSS: '#C6538C',
+};
+const langColor = (l) => LANG_COLORS[l] || 'var(--dim)';
+const repoHref = (full) => `#repo/${full.split('/').map(encodeURIComponent).join('/')}`;
+const repoFromRoute = () => decodeURIComponent(location.hash.replace(/^#\/?repo\//, '')).replace(/[^\w./-]/g, '');
+
+function projectsSeg(cur) {
+  const a = (id, label) => `<a href="#${id}" ${cur === id ? 'aria-current="page"' : ''}>${label}</a>`;
+  return `<div class="seg pseg" role="navigation" aria-label="Vista de Proyectos">${a('proyectos', 'Proyectos')}${a('repos', 'Repositorios')}</div>`;
+}
+
+/** Commits por día que la app ya tiene de un repo (registro + panel). */
+function repoDays(full) {
+  const key = full.toLowerCase();
+  const out = {};
+  for (const [r, days] of Object.entries(state.activity?.github || {})) if (r.toLowerCase() === key) Object.assign(out, days);
+  const pc = (panelCache.github?.repos || []).find((r) => r.full?.toLowerCase() === key);
+  for (const [d, n] of Object.entries(pc?.days || {})) out[d] = Math.max(out[d] || 0, n);
+  return out;
+}
+
+/** Barras de commits por semana de las últimas 12 semanas. */
+function repoSpark(full) {
+  const days = repoDays(full);
+  const start = addDays(mondayOf(today), -7 * 11);
+  const weeks = Array.from({ length: 12 }, (_, w) => {
+    let n = 0;
+    for (let i = 0; i < 7; i++) n += days[addDays(start, w * 7 + i)] || 0;
+    return n;
+  });
+  const max = Math.max(...weeks);
+  if (!max) return '';
+  return `<span class="spark" style="${paletteVars(lanePal('github'))}" aria-label="${weeks.reduce((a, b) => a + b, 0)} commits en 12 semanas" role="img">${weeks.map((n) => `<i class="l${n ? Math.min(4, 1 + Math.floor((n / max) * 3.99)) : 0}" style="height:${n ? 4 + Math.round((n / max) * 14) : 3}px"></i>`).join('')}</span>`;
+}
+
+const lockIcon = '<svg class="lock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" role="img" aria-label="Privado"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>';
+
+function repoRow(r, selecting) {
+  const projs = projectsWithRepo(state, r.full).filter((p) => !p.archived);
+  const meta = [r.language ? `<span class="lang"><i style="background:${langColor(r.language)}"></i>${esc(r.language)}</span>` : '', r.fork ? 'fork' : '', r.archived ? 'archivado' : '', r.pushed ? esc(relTime(r.pushed)) : ''].filter(Boolean).join(' · ');
+  const search = esc(`${r.full} ${r.desc} ${r.language || ''} ${(r.topics || []).join(' ')}`.toLowerCase());
+  const head = `<span class="repo-name"><span class="mono">${esc(r.owner !== ghWho() && r.owner !== gh.login ? r.full : r.name)}</span>${r.private ? lockIcon : ''}</span>${repoSpark(r.full)}`;
+  const desc = r.desc ? `<span class="repo-desc">${esc(r.desc)}</span>` : '';
+  if (selecting) {
+    const on = ui.repoSel.has(r.full);
+    return `<label class="card repo-row picking" data-search="${search}">
+      <input type="checkbox" data-act="repo-pick" data-repo="${esc(r.full)}" ${on ? 'checked' : ''} ${projs.length ? 'aria-describedby="rp-has"' : ''}>
+      <span class="repo-body"><span class="repo-top">${head}</span>${desc}<span class="repo-meta small muted">${meta}${projs.length ? ` · en ${esc(projs.map((p) => p.name).join(', '))}` : ''}</span></span>
+    </label>`;
+  }
+  const right = projs.length
+    ? `<span class="tags">${projs.map((p) => `<span class="tag pchip"><span class="dot" style="background:${paletteOf(goalById(p.goalId)).steps[4]}" aria-hidden="true"></span>${esc(p.name)}</span>`).join('')}</span>`
+    : `<button type="button" class="link-btn" data-act="repo-add" data-repo="${esc(r.full)}">+ Añadir a proyecto</button>`;
+  return `<div class="card repo-row" data-search="${search}">
+    <a class="repo-body" href="${repoHref(r.full)}"><span class="repo-top">${head}</span>${desc}</a>
+    <div class="repo-foot"><span class="small muted">${meta}</span>${right}</div>
+  </div>`;
+}
+
+function viewRepos() {
+  const list = repoCache.list;
+  const linked = projectRepos(state);
+  const live = list.filter((r) => !r.archived);
+  const groups = {
+    todos: live,
+    proyecto: live.filter((r) => linked.has(r.full.toLowerCase())),
+    sin: live.filter((r) => !linked.has(r.full.toLowerCase())),
+    archivados: list.filter((r) => r.archived),
+  };
+  const f = groups[ui.repoFilter] ? ui.repoFilter : 'todos';
+  const shown = groups[f];
+  const selecting = !!ui.repoSel;
+  const chip = (id, label) => `<button type="button" class="chip" data-act="repo-filter" data-f="${id}" aria-pressed="${f === id}">${label}${groups[id].length ? ` ${groups[id].length}` : ''}</button>`;
+  const priv = list.filter((r) => r.private).length;
+  let body;
+  if (!ghReady()) {
+    body = `<div class="card empty stack"><p>Aquí verás todos tus repositorios de GitHub y podrás llevarlos a tus proyectos.</p>
+      <p class="hint">Guarda un token de GitHub en Ajustes para ver también los privados, o escribe tu usuario en la tarjeta de GitHub del Panel para ver los públicos.</p>
+      <button type="button" class="btn primary" data-act="settings">Abrir Ajustes</button></div>`;
+  } else if (!list.length) {
+    body = ui.reposBusy ? '<p class="hint">Leyendo tus repositorios de GitHub…</p>'
+      : ui.reposError ? `<div class="card empty stack"><p>${esc(ui.reposError)}</p><button type="button" class="btn" data-act="repos-reload">Probar otra vez</button></div>`
+        : '<p class="hint">Esta cuenta no tiene repositorios.</p>';
+  } else {
+    body = `
+      <p class="small muted">${esc(gh.login || ghWho() || 'Tu cuenta')} · ${list.length} ${list.length === 1 ? 'repo' : 'repos'}${priv ? `, ${priv} ${priv === 1 ? 'privado' : 'privados'}` : gh.token ? '' : ' (sin token solo se ven los públicos)'}${repoCache.at ? ` · leído ${esc(relTime(repoCache.at))}` : ''}${ui.reposError ? ` · <span style="color:#FF8A75">${esc(ui.reposError)}</span>` : ''}</p>
+      <div class="search-box">${icons.search || ''}<input type="search" class="input" data-repo-search placeholder="Buscar repositorio" aria-label="Buscar repositorio" value="${esc(ui.repoQuery || '')}" autocomplete="off"></div>
+      <div class="chips">${chip('todos', 'Todos')}${chip('proyecto', 'En proyecto')}${chip('sin', 'Sin proyecto')}${groups.archivados.length ? chip('archivados', 'Archivados') : ''}</div>
+      ${selecting ? '<p class="hint" id="rp-has">Marca los repos que quieras llevar a proyectos.</p>' : ''}
+      <div class="repo-list">${shown.map((r) => repoRow(r, selecting)).join('') || '<p class="hint">Nada por aquí.</p>'}</div>
+      <p class="hint" data-repo-none hidden>Ningún repo coincide con la búsqueda.</p>`;
+  }
+  const n = selecting ? ui.repoSel.size : 0;
+  const bar = selecting ? `
+    <div class="sel-bar" role="region" aria-label="Repos elegidos">
+      <div class="small"><b>${n ? `${n} ${n === 1 ? 'repo elegido' : 'repos elegidos'}` : 'Elige uno o varios repos'}.</b>${n ? ' <span class="muted">Se crea un proyecto con el nombre de cada uno y se trae su historial.</span>' : ''}</div>
+      <div class="row-gap">
+        <button type="button" class="btn primary sm" data-act="repo-add-sel" data-where="new" ${n ? '' : 'disabled'}>${n > 1 ? `Crear ${n} proyectos` : 'Crear proyecto'}</button>
+        <button type="button" class="btn sm" data-act="repo-add-sel" data-where="existing" ${n && (state.projects || []).some((p) => !p.archived) ? '' : 'disabled'}>Añadir a uno…</button>
+        <button type="button" class="btn ghost sm" data-act="repo-select">Cancelar</button>
+      </div>
+    </div>` : '';
+  return `
+  <main class="screen repos ${selecting ? 'with-bar' : ''}">
+    <header class="head">
+      <div><div class="kicker">Tu cuenta de GitHub</div><h1>Proyectos</h1></div>
+      <div class="head-actions">
+        ${list.length && !selecting ? '<button type="button" class="btn sm" data-act="repo-select">Elegir</button>' : ''}
+        ${ghReady() ? `<button type="button" class="icon-btn" data-act="repos-reload" aria-label="Volver a leer de GitHub" ${ui.reposBusy ? 'disabled' : ''}>${icons.refresh}</button>` : ''}
+      </div>
+    </header>
+    ${projectsSeg('repos')}
+    ${body}
+  </main>
+  ${bar}
+  ${nav('repos')}`;
+}
+
+function maybeRepos() {
+  if (route() !== 'repos' || !navigator.onLine || !ghReady() || ui.reposBusy) return;
+  const stale = !repoCache.at || Date.now() - Date.parse(repoCache.at) > 3600e3 || repoCache.who !== repoWho();
+  if (stale && !ui.reposTried) runRepos();
+}
+
+async function runRepos({ quiet = true } = {}) {
+  if (ui.reposBusy || !ghReady()) return;
+  if (!navigator.onLine) { if (!quiet) toast('Sin conexión.'); return; }
+  ui.reposBusy = true;
+  ui.reposTried = true;
+  render();
+  try {
+    if (gh.token && !gh.login) { gh = { ...gh, login: await whoAmI(gh.token) }; saveGithub(gh); }
+    const list = await listRepos({ token: gh.token, user: ghWho() });
+    repoCache = { at: new Date().toISOString(), who: repoWho(), list };
+    saveRepoCache(repoCache);
+    ui.reposError = null;
+  } catch (err) {
+    ui.reposError = err.message || 'No se pudo hablar con GitHub.';
+  } finally {
+    ui.reposBusy = false;
+    const typing = document.activeElement?.matches?.('textarea, input:not([type=checkbox])');
+    if (!typing && (route() === 'repos' || route() === 'repo')) render();
+  }
+}
+
+// ——— Detalle de un repo ———
+function repoYearGrid(full, d) {
+  const pal = lanePal('github');
+  let days = repoDays(full);
+  let mine = true;
+  if (!Object.keys(days).length && d?.weeks) {
+    mine = false;
+    days = {};
+    for (const w of d.weeks) w.days.forEach((n, i) => { if (n) days[toKey(new Date((w.week + i * 86400) * 1000))] = n; });
+  }
+  const from = addDays(mondayOf(today), -7 * 52);
+  const end = addDays(mondayOf(today), 6);
+  const vals = [];
+  for (let k = from; k <= today; k = addDays(k, 1)) vals.push(days[k] || 0);
+  const total = vals.reduce((a, b) => a + b, 0);
+  const active = vals.filter(Boolean).length;
+  const lv = leveler(vals);
+  let cells = '';
+  for (let k = from; k <= end; k = addDays(k, 1)) cells += k > today ? '<i class="future"></i>' : `<i class="l${lv(days[k] || 0)}"></i>`;
+  if (!total && !d?.weeks) return d ? '<p class="hint">GitHub está calculando los commits de este repo. Vuelve en un momento.</p>' : '';
+  return `<div class="card mini stack" style="${paletteVars(pal)}">
+    <div class="row-between small"><b>Último año</b><span class="muted">${total} commits en ${active} días${mine ? '' : ' · de todos'}</span></div>
+    <div class="lane-grid year-grid" role="img" aria-label="${total} commits en el último año">${cells}</div>
+  </div>`;
+}
+
+const FEED_ICON = {
+  merged: ['PR', '#3E2563', '#C9A2FF'], open: ['PR', '#173A5C', '#7CC4FF'], closed: ['PR', '#2E2B28', '#A39C93'],
+  release: ['v', '#5C3B10', '#FFC24A'], ok: ['✓', '#163D2A', '#7BE0A6'], ko: ['✕', '#4A1E17', '#FF8A75'], run: ['…', '#24211E', '#A39C93'], issue: ['#', '#24211E', '#A39C93'],
+};
+function feedRow(kind, title, meta, url) {
+  const [t, bg, fg] = FEED_ICON[kind];
+  const name = safeUrl(url) ? `<a href="${esc(safeUrl(url))}" target="_blank" rel="noopener">${esc(title)}</a>` : esc(title);
+  return `<div class="feed-row"><span class="feed-ic" style="background:${bg};color:${fg}" aria-hidden="true">${t}</span><div class="body"><div>${name}</div><div class="small muted">${meta}</div></div></div>`;
+}
+
+function repoFeed(d, tab) {
+  const when = (iso) => esc(relTime(iso));
+  const prs = d.pulls.map((p) => ({ at: p.at, html: feedRow(p.state, `#${p.number} ${p.title}`, `${p.state === 'merged' ? 'fusionada' : p.state === 'open' ? (p.draft ? 'borrador' : 'abierta') : 'cerrada'} ${when(p.at)}${p.user ? ` · ${esc(p.user)}` : ''}`, p.url) }));
+  const rels = d.releases.map((r) => ({ at: r.at, html: feedRow('release', `Release ${r.tag}${r.name && r.name !== r.tag ? ` · ${r.name}` : ''}`, `${when(r.at)}${r.pre ? ' · prerelease' : ''}`, r.url) }));
+  const runs = d.runs.map((r) => ({ at: r.at, html: feedRow(r.status !== 'completed' ? 'run' : r.conclusion === 'success' ? 'ok' : 'ko', `${r.name}: ${r.status !== 'completed' ? 'en marcha' : r.conclusion === 'success' ? 'correcto' : r.conclusion === 'cancelled' ? 'cancelado' : 'falló'}`, `${when(r.at)}${r.branch ? ` · ${esc(r.branch)}` : ''}`, r.url) }));
+  const iss = d.issues.map((i) => ({ at: i.at, html: feedRow('issue', `#${i.number} ${i.title}`, `abierta ${when(i.at)}${i.comments ? ` · ${i.comments} comentarios` : ''}`, i.url) }));
+  const pick = { act: [...prs, ...rels, ...runs, ...iss], pr: prs, issues: iss, rel: rels, actions: runs }[tab] || [];
+  const empty = { act: 'Sin actividad reciente.', pr: 'No hay PR.', issues: 'No hay issues abiertas.', rel: 'No hay releases.', actions: 'No hay ejecuciones de Actions (o el token no tiene permiso para verlas).' }[tab];
+  const rows = pick.sort((a, b) => String(b.at || '').localeCompare(String(a.at || ''))).slice(0, tab === 'act' ? 12 : 30);
+  return rows.length ? `<div class="feed">${rows.map((x) => x.html).join('')}</div>` : `<p class="hint">${empty}</p>`;
+}
+
+function viewRepo() {
+  const full = repoFromRoute();
+  const entry = ui.repoDetail?.[full.toLowerCase()];
+  const d = entry?.data;
+  const r = d?.repo || repoCache.list.find((x) => x.full.toLowerCase() === full.toLowerCase()) || { full, name: full.split('/')[1] || full, desc: '', topics: [] };
+  const projs = projectsWithRepo(state, r.full);
+  const langs = Object.entries(d?.languages || {});
+  const lsum = langs.reduce((a, [, n]) => a + n, 0) || 1;
+  const langBar = langs.length ? `<div class="stack" style="gap:6px">
+    <div class="lang-bar" aria-hidden="true">${langs.map(([l, n]) => `<i style="width:${(n / lsum) * 100}%;background:${langColor(l)}"></i>`).join('')}</div>
+    <div class="small muted row-gap">${langs.slice(0, 4).map(([l, n]) => `<span>${esc(l)} ${Math.round((n / lsum) * 100)} %</span>`).join('')}${r.created ? `<span style="margin-left:auto">desde ${esc(shortDate(toKey(new Date(r.created))))}</span>` : ''}</div></div>` : '';
+  const merged = d ? d.pulls.filter((p) => p.state === 'merged').length : 0;
+  const stats = d ? `<div class="kpis">${kpi(merged + (d.pulls.length >= 30 ? '+' : ''), 'PR fusionadas')}${kpi(d.pulls.filter((p) => p.state === 'open').length, 'PR abiertas')}${kpi(d.releases.length + (d.releases.length >= 20 ? '+' : ''), 'releases')}${kpi(d.issues.length + (d.issues.length >= 30 ? '+' : ''), 'issues abiertas')}${kpi(d.milestones.filter((m) => m.state === 'open').length, 'milestones')}${kpi(r.stars || 0, 'estrellas')}</div>` : '';
+  const tab = ui.repoTab || 'act';
+  const tabBtn = (id, label) => `<button type="button" data-act="repo-tab" data-tab="${id}" aria-pressed="${tab === id}">${label}</button>`;
+  const ms = d ? d.milestones.filter((m) => m.state === 'open' || (m.closed && Date.now() - Date.parse(m.closed) < 90 * 864e5)) : [];
+  const projBox = projs.length
+    ? projs.map((p) => `<div class="card mini repo-proj"><span class="dot" style="background:${paletteOf(goalById(p.goalId)).steps[4]}" aria-hidden="true"></span>
+        <div class="body"><div style="font-weight:600">En el proyecto ${esc(p.name)}</div><div class="small muted">${reposOf(p).length > 1 ? `Junto con ${esc(reposOf(p).filter((x) => x.toLowerCase() !== r.full.toLowerCase()).join(', '))}` : 'Su único repo'}${p.goalId && goalById(p.goalId) ? ` · ${esc(goalById(p.goalId).name)}` : ''}</div></div>
+        <button type="button" class="link-btn" data-act="repo-unlink" data-repo="${esc(r.full)}" data-project="${p.id}">${ui.repoUnlink === p.id ? 'Toca otra vez' : 'Quitar'}</button></div>`).join('')
+      + `<button type="button" class="link-btn" style="align-self:flex-start;padding:0" data-act="repo-add" data-repo="${esc(r.full)}">+ Añadir a otro proyecto</button>`
+    : `<button type="button" class="btn primary block" data-act="repo-add" data-repo="${esc(r.full)}">Llevar a un proyecto</button>`;
+  let body = '';
+  if (entry?.error && !d) body = `<div class="card empty stack"><p>${esc(entry.error)}</p><button type="button" class="btn" data-act="repo-reload" data-repo="${esc(full)}">Probar otra vez</button></div>`;
+  else if (!d) body = '<p class="hint">Leyendo el repo en GitHub…</p>';
+  else body = `
+    ${stats}
+    ${repoYearGrid(r.full, d)}
+    <div class="seg repo-tabs" role="group" aria-label="Qué ver">${tabBtn('act', 'Actividad')}${tabBtn('pr', 'PR')}${tabBtn('issues', 'Issues')}${tabBtn('rel', 'Releases')}${tabBtn('actions', 'Actions')}</div>
+    ${repoFeed(d, tab)}
+    ${ms.length ? `<h2 class="section-title">Milestones <span class="small muted" style="font-weight:400">· llegan como hitos al proyecto</span></h2>
+      ${ms.map((m) => { const tot = m.open + m.done; const pct = tot ? Math.round((m.done / tot) * 100) : m.state === 'closed' ? 100 : 0; return `<div class="card mini stack" style="gap:6px">
+        <div class="row-between"><span>${safeUrl(m.url) ? `<a href="${esc(safeUrl(m.url))}" target="_blank" rel="noopener">${esc(m.title)}</a>` : esc(m.title)}</span><span class="small muted">${m.state === 'closed' ? 'cerrado' : m.due ? `vence ${esc(shortDate(toKey(new Date(m.due))))}` : 'sin fecha'}</span></div>
+        <div class="ms-bar"><i style="width:${pct}%"></i></div><div class="small muted">${m.done} de ${tot} issues cerradas</div></div>`; }).join('')}` : ''}
+    <p class="hint">${entry?.at ? `Leído ${esc(relTime(entry.at))}. ` : ''}Lo que traes a un proyecto se queda guardado aunque el repo cambie o se borre en GitHub.</p>`;
+  return `
+  <main class="screen repos">
+    <a href="#repos" class="kicker" style="text-decoration:none;color:var(--amber)">‹ Repositorios</a>
+    <header class="stack" style="gap:6px">
+      <div class="repo-title"><h1 class="mono">${esc(r.name)}</h1>${r.private ? '<span class="tag">Privado</span>' : ''}${r.archived ? '<span class="tag">Archivado</span>' : ''}
+        <button type="button" class="icon-btn sm" data-act="repo-reload" data-repo="${esc(full)}" aria-label="Volver a leer de GitHub" ${entry?.busy ? 'disabled' : ''}>${icons.refresh}</button></div>
+      ${r.desc ? `<p class="muted" style="margin:0">${esc(r.desc)}</p>` : ''}
+      <div class="tags">${(r.topics || []).map((t) => `<span class="tag topic">${esc(t)}</span>`).join('')}<a class="tag link-tag" href="https://github.com/${esc(r.full)}" target="_blank" rel="noopener">${icons.external}Abrir en GitHub</a></div>
+    </header>
+    ${projBox}
+    ${langBar}
+    ${body}
+  </main>
+  ${nav('repos')}`;
+}
+
+function maybeRepoDetail() {
+  if (route() !== 'repo' || !navigator.onLine) return;
+  const full = repoFromRoute();
+  const e = ui.repoDetail?.[full.toLowerCase()];
+  if (!e || (!e.busy && !e.error && Date.now() - Date.parse(e.at) > 30 * 60e3)) runRepoDetail(full);
+}
+
+async function runRepoDetail(full) {
+  if (!/^[\w.-]+\/[\w.-]+$/.test(full)) return;
+  const key = full.toLowerCase();
+  ui.repoDetail ||= {};
+  const old = ui.repoDetail[key];
+  if (old?.busy) return;
+  ui.repoDetail[key] = { ...old, busy: true, error: null };
+  try {
+    const data = await fetchRepoDetail(full, { token: gh.token });
+    ui.repoDetail[key] = { at: new Date().toISOString(), data, busy: false };
+    // GitHub devuelve 202 la primera vez que se piden las estadísticas: se reintenta una vez.
+    if (!data.weeks && !old?.retried) setTimeout(() => { if (route() === 'repo' && repoFromRoute().toLowerCase() === key) { ui.repoDetail[key].at = new Date(0).toISOString(); ui.repoDetail[key].retried = true; maybeRepoDetail(); } }, 4000);
+  } catch (err) {
+    ui.repoDetail[key] = { ...old, busy: false, error: err.message || 'No se pudo hablar con GitHub.' };
+  }
+  if (route() === 'repo' && repoFromRoute().toLowerCase() === key) render();
+}
+
+// ——— Hoja «Llevar a un proyecto» ———
+function sheetRepoAdd({ repos, where = 'new', busy }) {
+  const many = repos.length > 1;
+  const active = (state.projects || []).filter((p) => !p.archived);
+  const has = active.length > 0;
+  const w = has ? where : 'new';
+  const opt = (k, t, m) => `<label class="setting"><span><span style="display:block">${t}</span><span class="hint">${m}</span></span><input type="checkbox" name="o_${k}" ${IMPORT_DEFAULTS[k] ? 'checked' : ''}></label>`;
+  const sinceOpts = [{ value: 'all', label: 'El principio' }, { value: 'year', label: 'Hace un año' }, { value: '90', label: 'Hace 3 meses' }];
+  return `
+  <h2 id="sheet-title">${many ? `Llevar ${repos.length} repos a proyectos` : 'Llevar a un proyecto'}</h2>
+  <form data-form="repo-add" class="stack ra-form">
+    <p class="small muted mono" style="margin:0">${repos.map(esc).join(' · ')}</p>
+    <fieldset class="ra-where">
+      <legend class="label">Dónde</legend>
+      <label class="ra-opt"><input type="radio" name="where" value="new" ${w === 'new' ? 'checked' : ''}><span><b>${many ? `Crear ${repos.length} proyectos` : `Crear proyecto «${esc(repos[0].split('/')[1])}»`}</b><span class="hint">${many ? 'Uno por repo, con su nombre.' : 'Con el nombre del repo; lo puedes cambiar.'}</span></span></label>
+      <div class="ra-new stack">
+        ${many ? '' : `<div class="field"><label for="ra-name">Nombre</label><input id="ra-name" name="name" class="input" maxlength="60" value="${esc(repos[0].split('/')[1])}" autocomplete="off"></div>`}
+        <div class="field"><div class="label">Objetivo</div>${goalSelect('ra-goal', null)}</div>
+      </div>
+      ${has ? `<label class="ra-opt"><input type="radio" name="where" value="existing" ${w === 'existing' ? 'checked' : ''}><span><b>Añadir a un proyecto que ya tienes</b><span class="hint">Un proyecto puede tener varios repos.</span></span></label>
+      <div class="ra-existing field">${projectSelect('ra-project', '', 'Elige un proyecto')}</div>` : ''}
+    </fieldset>
+    <div class="field"><div class="label">Qué traer</div>
+      <div class="card list">
+        ${opt('commits', 'Commits por día', 'Pintan el mapa (modo Actividad) y el carril de GitHub del proyecto')}
+        ${opt('prs', 'PR fusionadas como logros', 'Una por PR, con su título')}
+        ${opt('releases', 'Releases como logros', '«v1.0 publicada»; las nuevas llegan solas')}
+        ${opt('milestones', 'Milestones como hitos', 'Con su fecha; se cierran solos en GitHub')}
+      </div>
+    </div>
+    <div class="field"><div class="label">Desde</div>${cselect({ id: 'ra-since', name: 'since', value: 'all', options: sinceOpts, label: 'Desde cuándo' })}</div>
+    <p class="hint">${gh.token ? `Solo tus commits y tus PR${gh.login ? ` (${esc(gh.login)})` : ''}.` : 'Sin token solo se leen repos públicos.'} Repos grandes pueden tardar un poco.</p>
+    <div class="actions"><button type="submit" class="btn primary block" ${busy ? 'disabled' : ''}>${busy ? esc(busy) : w === 'existing' ? 'Añadir y traer historial' : many ? `Crear ${repos.length} proyectos y traer historial` : 'Crear proyecto y traer historial'}</button></div>
+  </form>`;
+}
+
+async function submitRepoAdd(f) {
+  const sh = ui.sheet;
+  if (!sh || sh.busy) return;
+  const repos = sh.repos;
+  const where = f.querySelector('input[name=where]:checked')?.value || 'new';
+  const opts = Object.fromEntries(Object.keys(IMPORT_DEFAULTS).map((k) => [k, !!f.elements[`o_${k}`]?.checked]));
+  const sinceSel = f.elements.since?.value || 'all';
+  const since = sinceSel === 'year' ? addDays(today, -365) : sinceSel === '90' ? addDays(today, -90) : null;
+  const targets = [];
+  let s = state;
+  if (where === 'existing') {
+    const pid = f.elements.project?.value;
+    if (!projectById(pid)) { toast('Elige un proyecto.'); return; }
+    for (const r of repos) targets.push([r, pid]);
+  } else {
+    const goalId = f.elements.goal?.value || null;
+    for (const r of repos) {
+      const name = (repos.length === 1 && f.elements.name?.value.trim()) || r.split('/')[1] || r;
+      const id = uid();
+      s = upsertProject(s, { id, name: name.slice(0, 60), goalId, repos: [], archived: false, created: today });
+      targets.push([r, id]);
+    }
+  }
+  for (const [r, pid] of targets) s = linkRepo(s, pid, r, opts);
+  commit(s);
+  const errors = [];
+  const tot = { commits: 0, wins: 0, milestones: 0 };
+  let login = gh.login;
+  if (gh.token && !login) { try { login = await whoAmI(gh.token); gh = { ...gh, login }; saveGithub(gh); } catch { /* sigue sin filtrar */ } }
+  if (!gh.token) login = ghWho();
+  const any = opts.commits || opts.prs || opts.releases || opts.milestones;
+  for (const [i, [r, pid]] of targets.entries()) {
+    if (!any || !navigator.onLine) break;
+    if (ui.sheet?.type === 'repo-add') { ui.sheet = { ...ui.sheet, busy: `Trayendo ${r.split('/')[1]}${targets.length > 1 ? ` (${i + 1} de ${targets.length})` : ''}…` }; renderSheet(); }
+    try {
+      const out = await importRepo(state, r, pid, opts, { since, token: gh.token, login, today });
+      commit(out.state);
+      tot.commits += out.commits; tot.wins += out.wins; tot.milestones += out.milestones;
+    } catch (err) {
+      errors.push(`${r.split('/')[1]}: ${err.message || 'error'}`);
+    }
+  }
+  ui.repoSel = null;
+  if (ui.sheet?.type === 'repo-add') closeSheet();
+  render();
+  const what = [tot.commits && plural(tot.commits, 'commit', 'commits'), tot.wins && plural(tot.wins, 'logro', 'logros'), tot.milestones && plural(tot.milestones, 'hito', 'hitos')].filter(Boolean).join(', ');
+  const head = where === 'existing' ? `${repos.length === 1 ? 'Repo añadido' : 'Repos añadidos'} a ${projectById(targets[0][1])?.name || 'tu proyecto'}` : targets.length === 1 ? `Proyecto «${projectById(targets[0][1])?.name}» creado` : `${targets.length} proyectos creados`;
+  toast(`${head}${what ? `: ${what}` : ''}.${errors.length ? ` No se pudo traer ${errors.join('; ')}.` : !navigator.onLine && any ? ' Sin conexión: el historial llegará en la próxima sincronización.' : ''}`);
 }
 
 // ——— Servidor de Entropía (remoto) ———
@@ -4004,14 +4404,14 @@ function render() {
   const r = route();
   const chatFocused = document.activeElement?.id === 'ai-input';
   const y = window.scrollY;
-  const views = { mapa: viewMapa, proyectos: viewProyectos, semana: viewSemana, finanzas: viewFinanzas, ia: viewIa, hoy: viewHoy, panel: viewPanel };
+  const views = { repos: viewRepos, repo: viewRepo, mapa: viewMapa, proyectos: viewProyectos, semana: viewSemana, finanzas: viewFinanzas, ia: viewIa, hoy: viewHoy, panel: viewPanel };
   if (r === 'hoy' && ui.hoyDay === today) document.documentElement.dataset.mode = hoyMode();
   else delete document.documentElement.dataset.mode;
   app.innerHTML = views[r]();
   // El selector de modo se desliza desde el modo anterior.
   const modes = app.querySelector('.modes[data-to]');
   if (modes && modes.style.getPropertyValue('--i') !== modes.dataset.to) requestAnimationFrame(() => requestAnimationFrame(() => modes.style.setProperty('--i', modes.dataset.to)));
-  const titles = { hoy: 'Hoy', mapa: 'Mapa', proyectos: 'Proyectos', semana: 'Semana', finanzas: 'Finanzas', ia: 'IA', panel: 'Panel' };
+  const titles = { repos: 'Repositorios', repo: repoFromRoute().split('/')[1] || 'Repositorio', hoy: 'Hoy', mapa: 'Mapa', proyectos: 'Proyectos', semana: 'Semana', finanzas: 'Finanzas', ia: 'IA', panel: 'Panel' };
   document.title = `${titles[r]} · Entropía`;
   if (r === 'ia') ui.aiUnread = false;
   updateAiDock();
@@ -4019,6 +4419,8 @@ function render() {
   if (r === 'ia') { afterIaRender(chatFocused, y); if (!ui.aiMaintaining && ai.keys.length && Date.now() - ui.aiMaintainedAt > 10 * 60e3) { ui.aiMaintainedAt = Date.now(); setTimeout(maintainModels, 400); } }
   if (ui.sheet) renderSheet();
   if (r === 'panel') setTimeout(maybePanel, 0);
+  if (r === 'repos') { filterRepoRows(); setTimeout(maybeRepos, 0); }
+  if (r === 'repo') setTimeout(maybeRepoDetail, 0);
 }
 
 // ——— Acciones ———
@@ -4425,14 +4827,19 @@ const forms = {
     const name = f.elements.name.value.trim();
     if (!name) { f.elements.name.focus(); return; }
     const links = {};
-    for (const k of ['repo', 'obsidian', 'claude']) {
+    for (const k of ['obsidian', 'claude']) {
       const v = f.elements[k].value.trim();
       if (v) links[k] = v;
     }
-    commit(upsertProject(state, { ...(old || { id: uid(), created: today }), name, goalId: f.elements.goal.value || null, links }));
+    const raw = f.elements.repos.value.split(/[\s,]+/).filter(Boolean);
+    const bad = raw.filter((v) => !cleanRepo(v));
+    if (bad.length) { toast(`No entiendo «${bad[0]}». Escribe dueño/repo o el enlace de GitHub.`); f.elements.repos.focus(); return; }
+    const repos = reposOf({ repos: raw });
+    commit(upsertProject(state, { ...(old || { id: uid(), created: today }), name, goalId: f.elements.goal.value || null, links, repos }));
     closeSheet();
     toast(old ? 'Guardado.' : 'Proyecto creado. Añádele hitos y tareas.');
   },
+  'repo-add': (f) => submitRepoAdd(f),
   milestone: (f) => {
     const id = f.dataset.id;
     const old = (state.milestones || []).find((m) => m.id === id);
