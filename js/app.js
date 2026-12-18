@@ -5,8 +5,9 @@ import {
 import {
   PALETTES, GOAL_COLORS, dayStats, level, canEdit, yearStats, daySummary, progress, toCSV, daysOn,
   VIDA, PROYECTOS, winsOn, winDays, projectLastActivity, daysSince, weekSummary, STALE_DAYS,
-  DAY_MODES, modeConfig, modeAt, toMin, pickNext, laterItems,
+  DAY_MODES, modeConfig, modeAt, toMin, pickNext, laterItems, AUTO_SOURCES, projectRepos,
 } from './logic.js';
+import { LANES, LANE_BY_ID, withSessions, laneValue, series, leveler, seriesStats, hasSource, unlinkedRepos, registryText } from './activity.js';
 import {
   load, save, clear, normalize, emptyState, uid, setLog, upsertGoal, deleteGoal, upsertItem,
   removeItem, togglePause, isPausedNow, pauseEnd, currentBreak, startBreak, endBreak, setNote, NOTE_MAX,
@@ -17,7 +18,7 @@ import { CAT_COLORS, OTHER, CAT_MAX, categories, catColor as moneyColor, setCate
 import { dayMarkdown, weekMarkdown, weekId } from './export-md.js';
 import { vaultSupported, writeToVault, bridgeFolder, readText, writeText } from './vault.js';
 import { STATE_FILE, INBOX_FILE, parseInbox, inboxText, stateFileText, applyOps, describeOp } from './bridge.js';
-import { loadGithub, saveGithub, syncGithub, githubProjects, parseRepo, whoAmI } from './github.js';
+import { loadGithub, saveGithub, syncGithub, githubProjects, parseRepo, whoAmI, scanYears, importHistory } from './github.js';
 import { CARDS, CARD_NAMES, NEWS_SOURCES, TOPIC_MAX, panelConfig, loadPanelCache, savePanelCache, cleanGhUser, fetchRecentRepos, repoStats, heatLevel, agentStats, isActive, sessionMins, tokensOf, shortTokens, shortMinutes, fetchNews, newsKey } from './panel.js';
 import { loadRemote, saveRemote, remoteOn, cleanUrl, syncRemote, sendMessage, deleteMessage, TOOL_NAMES, lastSessionByProject, sessionMinutes } from './remote.js';
 import { icons } from './icons.js';
@@ -43,6 +44,8 @@ const ui = {
   mapYear: fromKey(today).getFullYear(),
   mapGoal: null,
   mapSel: today,
+  mapMode: 'cump', // 'cump' (lo que te propusiste) o 'act' (lo que pasó, por fuente)
+  mapLane: 'todo',
   sheet: null,
   onb: { step: 0, goal: '', picks: new Set(['leer', 'agua']), custom: '', reminder: '21:00' },
   confirmWipe: false,
@@ -54,6 +57,8 @@ const ui = {
   bridgeAsk: false,
   remoteBusy: false,
   ghBusy: false,
+  ghScan: null, // null, 'busy', { login, years } o un texto de error
+  ghImport: null,
   aiAbort: null,
   aiKeyEdit: null,
   aiKeyDel: null,
@@ -169,8 +174,8 @@ function statusText(st) {
 function itemMeta(it) {
   const goal = goalById(it.goalId);
   const proj = projectById(it.projectId);
-  const kind = it.kind === 'habit' ? 'Hábito' : 'Evento';
-  return `${it.time ? `${esc(it.time)} · ` : ''}${kind} · ${proj ? esc(proj.name) : goal ? esc(goal.name) : 'Sin objetivo'}`;
+  const kind = it.auto ? `Sola · ${AUTO_SOURCES[it.auto]?.name || ''}` : it.kind === 'habit' ? 'Se repite' : 'Una vez';
+  return `${it.time ? `${esc(it.time)} · ` : ''}${esc(kind)} · ${proj ? esc(proj.name) : goal ? esc(goal.name) : 'Sin objetivo'}`;
 }
 
 function scheduleText(it) {
@@ -183,6 +188,7 @@ function scheduleText(it) {
 }
 
 function taskRow(it, key, value, editable) {
+  if (it.auto) editable = false;
   const p = progress(it, value);
   const done = p >= 1;
   if (it.target) {
@@ -216,7 +222,7 @@ function nav(current) {
       ? ui.finKind === 'patrimonio'
         ? `<button type="button" class="fab" data-act="new-asset" aria-label="Añadir activo o deuda">${icons.plus}</button>`
         : `<button type="button" class="fab" data-act="new-money" aria-label="Apuntar gasto o ingreso">${icons.plus}</button>`
-      : `<button type="button" class="fab" data-act="new-item" aria-label="Añadir hábito o evento">${icons.plus}</button>`;
+      : `<button type="button" class="fab" data-act="new-item" aria-label="Añadir tarea">${icons.plus}</button>`;
   return `
     ${fab}
     <nav class="tabs ${state.settings.ai ? 'five' : 'four'}" aria-label="Secciones"><div class="inner">
@@ -286,7 +292,7 @@ function hoyAvisos(st) {
   const next = st.items
     .filter((it) => toMin(it.time) != null && toMin(it.time) > now && progress(it, st.log[it.id]) < 1)
     .sort((a, b) => toMin(a.time) - toMin(b.time))[0];
-  if (next) out.push({ t: `${next.name} a las ${next.time}`, m: next.kind === 'event' ? 'Evento' : 'Hábito', c: 'var(--amber)' });
+  if (next) out.push({ t: `${next.name} a las ${next.time}`, m: next.kind === 'event' ? 'Una vez' : 'Se repite', c: 'var(--amber)' });
   const soon = addDays(today, 7);
   (state.milestones || [])
     .filter((m) => !m.done && m.date && m.date <= soon && !projectById(m.projectId)?.archived)
@@ -340,6 +346,10 @@ function timeline(st) {
 }
 
 function bigCheck(it, key, st) {
+  if (it.auto) {
+    const v = st.log[it.id] || 0;
+    return `<span class="big-check auto" role="img" aria-label="${esc(it.name)}: se marca sola con ${esc(AUTO_SOURCES[it.auto]?.name || '')}${v ? `, llevas ${v}` : ''}"><span class="num">${it.target ? `${v}/${it.target}` : v ? icons.check : '<span class="small muted">sola</span>'}</span></span>`;
+  }
   if (it.target) {
     const v = st.log[it.id] || 0;
     return `<button type="button" class="big-check qty" data-act="inc" data-id="${it.id}" data-day="${key}" data-press="${it.id}"
@@ -392,7 +402,7 @@ function viewHoy() {
   // ——— Protagonista del modo ———
   let hero;
   if (!hasItems) {
-    hero = `<div class="card empty"><p>Aún no tienes hábitos ni eventos. Empieza por uno pequeño.</p>
+    hero = `<div class="card empty"><p>Aún no tienes tareas. Empieza por una pequeña.</p>
       <button type="button" class="btn primary" data-act="new-item">Crear el primero</button></div>`;
   } else if (!st.items.length && st.brk) {
     hero = `<div class="card empty stack"><p>${esc(breakText(st.brk))} Tus hábitos descansan contigo; el mapa pinta estos días como vacaciones.</p>
@@ -497,7 +507,114 @@ function viewHoy() {
 }
 
 // ——— Mapa ———
+const laneName = (id) => (id === 'todo' ? 'Todo' : LANE_BY_ID[id]?.name || id);
+const lanePal = (id) => PALETTES[LANE_BY_ID[id]?.palette] || PALETTES.ambar;
+
+/** Líneas del registro de un día: commits por repo y sesiones de agentes. */
+function registryRows(key, projectId = null) {
+  const rows = [];
+  const repos = projectId ? projectRepos(state, projectId) : null;
+  for (const [repo, days] of Object.entries(state.activity?.github || {})) {
+    const n = days?.[key] || 0;
+    if (!n || (repos && !repos.has(repo.toLowerCase()))) continue;
+    rows.push({ lane: 'github', text: `${registryText('github', n)} en ${repo.split('/')[1] || repo}`, meta: `GitHub · ${repo}`, url: `https://github.com/${repo}/commits` });
+  }
+  for (const tool of ['claude-code', 'codex']) {
+    for (const [pid, days] of Object.entries(state.activity?.[tool] || {})) {
+      const n = days?.[key] || 0;
+      if (!n || (projectId && pid !== projectId)) continue;
+      const proj = projectById(pid);
+      rows.push({ lane: tool, text: `${registryText(tool, n)} de ${LANE_BY_ID[tool].name}`, meta: proj ? proj.name : 'Sin proyecto' });
+    }
+  }
+  if (!rows.length) return '';
+  return `<div class="registry"><div class="section-title">Registro · lo que pasó solo</div>${rows.map((r) => `
+    <div class="reg-row"><span class="dot" style="background:${lanePal(r.lane).steps[4]}" aria-hidden="true"></span>
+      <div class="body"><div>${r.url ? `<a href="${esc(r.url)}" target="_blank" rel="noopener">${esc(r.text)}</a>` : esc(r.text)}</div><div class="small muted">${esc(r.meta)}</div></div></div>`).join('')}</div>`;
+}
+
+function mapModeSeg() {
+  return `<div class="seg" role="group" aria-label="Qué pinta el mapa">
+    <button type="button" data-act="map-mode" data-mode="cump" aria-pressed="${ui.mapMode === 'cump'}">Cumplimiento</button>
+    <button type="button" data-act="map-mode" data-mode="act" aria-pressed="${ui.mapMode === 'act'}">Actividad</button>
+  </div>`;
+}
+
+function viewMapaActividad() {
+  const year = ui.mapYear;
+  const lane = ui.mapLane;
+  const pal = lane === 'todo' ? PALETTES.ambar : lanePal(lane);
+  const thisYear = fromKey(today).getFullYear();
+  const from = `${year}-01-01`;
+  const to = `${year}-12-31`;
+  const list = series(state, lane, from, to < today ? to : today, today);
+  const byKey = new Map(list.map((x) => [x.key, x.v]));
+  const lv = leveler(list.map((x) => x.v));
+  const st = seriesStats(list);
+  const unit = lane === 'tareas' ? ['tarea cumplida', 'tareas cumplidas'] : lane === 'todo' ? ['cosa', 'cosas'] : lane === 'github' ? ['commit', 'commits'] : ['sesión', 'sesiones'];
+  const chips = [{ id: 'todo' }, ...LANES].map((l) => `
+    <button type="button" class="chip" data-act="map-lane" data-id="${l.id}" aria-pressed="${l.id === lane}">
+      <span class="dot" style="background:${(l.id === 'todo' ? PALETTES.ambar : lanePal(l.id)).steps[4]}" aria-hidden="true"></span>${esc(laneName(l.id))}
+    </button>`).join('');
+
+  let months = '';
+  for (let m = 0; m < 12; m++) {
+    const first = `${year}-${String(m + 1).padStart(2, '0')}-01`;
+    let cells = '<span></span>'.repeat(weekday(first));
+    for (let d = 1; d <= daysInMonth(year, m); d++) {
+      const k = `${year}-${String(m + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+      const v = byKey.get(k) || 0;
+      const cls = k > today ? 'cell none' : `cell l${lv(v)}${k === today ? ' today' : ''}${k === ui.mapSel && k !== today ? ' sel' : ''}`;
+      cells += `<button type="button" class="${cls}" data-act="map-sel" data-day="${k}" aria-label="${esc(capitalize(longDate(k)))}: ${v} ${v === 1 ? unit[0] : unit[1]}"></button>`;
+    }
+    const current = year === thisYear && m === fromKey(today).getMonth();
+    months += `<div class="month ${current ? 'current' : ''}"><div class="mname">${capitalize(MONTHS[m].slice(0, 3))}</div><div class="mgrid">${cells}</div></div>`;
+  }
+
+  if (fromKey(ui.mapSel).getFullYear() !== year) ui.mapSel = year === thisYear ? today : `${year}-01-01`;
+  const sel = dayStats(state, ui.mapSel, today);
+  const done = sel.items.filter((it) => progress(it, sel.log[it.id]) >= 1);
+  const empty = !Object.keys(state.activity || {}).length;
+  return `
+  <main class="screen" style="${paletteVars(pal)}">
+    <header class="head">
+      <div>
+        <div class="kicker">Todo lo que pasó</div>
+        <h1 class="num">${year}</h1>
+      </div>
+      <div class="head-actions">
+        <button type="button" class="icon-btn" data-act="map-year" data-delta="-1" aria-label="Año anterior">${icons.left}</button>
+        <button type="button" class="icon-btn" data-act="map-year" data-delta="1" aria-label="Año siguiente" ${year >= thisYear ? 'disabled' : ''}>${icons.right}</button>
+      </div>
+    </header>
+    ${mapModeSeg()}
+    <div class="chips" role="group" aria-label="Fuente">${chips}</div>
+    <div class="stats">
+      <div class="stat"><div class="v num" style="color:${pal.steps[4]}">${st.total}</div><div class="k">${unit[1]}</div></div>
+      <div class="stat"><div class="v num">${st.active}</div><div class="k">días con algo</div></div>
+      <div class="stat"><div class="v num">${st.streak}</div><div class="k">racha más larga</div></div>
+    </div>
+    ${empty ? '<p class="hint" style="margin:-8px 0 0">Aún no hay registro de GitHub ni de agentes. Trae tu historial en Ajustes → GitHub.</p>' : ''}
+    <div class="months">${months}</div>
+    <div class="legend" aria-hidden="true">
+      <span>Menos</span>${[0, 1, 2, 3, 4].map((l) => `<span class="cell l${l}"></span>`).join('')}<span>Más</span>
+    </div>
+    <section class="card day-card" aria-live="polite">
+      <div class="top">
+        <div>
+          <div class="title">${ui.mapSel === today ? 'Hoy, ' : ''}${esc(longDate(ui.mapSel))}</div>
+          <div class="small muted">${esc(statusText(sel))}</div>
+        </div>
+      </div>
+      ${done.length ? `<div class="stack">${done.map((it) => taskRow(it, ui.mapSel, sel.log[it.id], false)).join('')}</div>` : ''}
+      ${registryRows(ui.mapSel) || (done.length ? '' : '<p class="hint">Nada registrado este día.</p>')}
+    </section>
+  </main>
+  ${nav('mapa')}`;
+}
+
 function viewMapa() {
+  if (ui.mapMode === 'act') return viewMapaActividad();
   const year = ui.mapYear;
   const special = ui.mapGoal === VIDA || ui.mapGoal === PROYECTOS;
   if (special && !activeProjects().length && !state.items.some((i) => i.projectId)) ui.mapGoal = null;
@@ -550,6 +667,7 @@ function viewMapa() {
       </div>
     </header>
 
+    ${mapModeSeg()}
     ${state.goals.length || withProjects ? `<div class="chips" role="group" aria-label="Filtrar el mapa">${chips}</div>` : ''}
 
     <div class="stats">
@@ -582,6 +700,7 @@ function viewMapa() {
       </div>
       ${selItems ? `<div class="stack">${selItems}</div>` : ''}
       ${(() => { const ws = winsOn(state, ui.mapSel, gid); return ws.length ? `<div class="wins">${ws.map((w) => winRow(w, false)).join('')}</div>` : ''; })()}
+      ${gid ? '' : registryRows(ui.mapSel)}
       ${sel.items.length && !editable && sel.kind === 'done' ? '<p class="hint">Solo puedes marcar hoy y ayer, para que el mapa sea honesto.</p>' : ''}
       ${canEdit(ui.mapSel, today) ? noteField(ui.mapSel, 'Nota del día') : state.notes?.[ui.mapSel] ? `<blockquote class="note-text">${esc(state.notes[ui.mapSel])}</blockquote>` : ''}
     </section>
@@ -601,7 +720,7 @@ function itemRow(it) {
     <button type="button" class="item-row" data-act="edit-item" data-id="${it.id}">
       <div class="body">
         <div class="name">${esc(it.name)}</div>
-        <div class="meta">${it.kind === 'habit' ? 'Hábito' : 'Evento'} · ${esc(scheduleText(it))}</div>
+        <div class="meta">${it.auto ? `Sola · ${esc(AUTO_SOURCES[it.auto]?.name || '')}` : it.kind === 'habit' ? 'Se repite' : 'Una vez'} · ${esc(scheduleText(it))}</div>
       </div>
       ${tags.map((t) => `<span class="tag">${t}</span>`).join('')}
       <span class="chev">${icons.chev}</span>
@@ -640,6 +759,28 @@ function milestoneRow(m) {
     </div>`;
 }
 
+/** Carriles del proyecto: una tira de 26 semanas por fuente con algo que contar. */
+function projectLanes(p) {
+  const from = addDays(mondayOf(today), -7 * 25);
+  const end = addDays(mondayOf(today), 6);
+  const hasTasks = state.items.some((i) => i.projectId === p.id);
+  const lanes = LANES.filter((l) => (l.id === 'tareas' ? hasTasks : hasSource(state, l.id, p.id)));
+  if (!lanes.length || (lanes.length === 1 && lanes[0].id === 'tareas')) return '';
+  return `<div class="lanes">${lanes.map((l) => {
+    const list = series(state, l.id, from, today, today, p.id);
+    const lv = leveler(list.map((x) => x.v));
+    const st = seriesStats(list);
+    const pal = lanePal(l.id);
+    let cells = '';
+    for (let k = from; k <= end; k = addDays(k, 1)) cells += k > today ? '<i class="future"></i>' : `<i class="l${lv(list.find((x) => x.key === k)?.v || 0)}"></i>`;
+    const sum = l.id === 'tareas' ? `${st.total} cumplidas` : l.id === 'github' ? `${st.total} commits` : `${st.total} sesiones`;
+    return `<div class="lane" style="${paletteVars(pal)}">
+      <div class="lane-head"><span><span class="dot" style="background:${pal.steps[4]}" aria-hidden="true"></span>${esc(l.name)}</span><span class="small muted">${sum} · ${st.active} días</span></div>
+      <div class="lane-grid" role="img" aria-label="${esc(l.name)}: ${sum} en ${st.active} días de los últimos seis meses">${cells}</div>
+    </div>`;
+  }).join('')}</div>`;
+}
+
 function projectBlock(p, sortItems) {
   const act = activityText(p);
   const links = Object.entries(p.links || {}).filter(([, u]) => safeUrl(u))
@@ -655,6 +796,7 @@ function projectBlock(p, sortItems) {
       </div>
       ${links ? `<div class="tags">${links}</div>` : ''}
       ${lastSessionLine(p)}
+      ${projectLanes(p)}
       ${ms.length ? `<div class="ms-list">${ms.map(milestoneRow).join('')}</div>` : ''}
       ${items.length ? `<div>${items.map(itemRow).join('')}</div>` : ''}
       <div class="row-gap">
@@ -688,10 +830,10 @@ function viewProyectos() {
         <div class="small muted">${g.deadline ? `Hasta el ${esc(shortDate(g.deadline))} · ` : ''}${ys.perfect} ${ys.perfect === 1 ? 'día' : 'días'} al 100 % · media ${ys.avg === null ? '—' : pctText(ys.avg)}</div>
         ${miniStrip(g.id)}
         ${projs.map((p) => projectBlock(p, sortItems)).join('')}
-        ${items.length ? `<div>${items.map(itemRow).join('')}</div>` : !projs.length ? '<p class="hint" style="padding-top:6px">Sin proyectos, hábitos ni eventos todavía.</p>' : ''}
+        ${items.length ? `<div>${items.map(itemRow).join('')}</div>` : !projs.length ? '<p class="hint" style="padding-top:6px">Sin proyectos ni tareas todavía.</p>' : ''}
         <div class="row-gap">
           <button type="button" class="link-btn" data-act="new-project" data-goal="${g.id}">+ Proyecto</button>
-          <button type="button" class="link-btn" data-act="new-item" data-goal="${g.id}">+ Hábito o evento</button>
+          <button type="button" class="link-btn" data-act="new-item" data-goal="${g.id}">+ Tarea</button>
         </div>
       </section>`;
   }).join('');
@@ -722,7 +864,7 @@ function viewProyectos() {
     </header>
     ${goalCards}
     ${looseCard}
-    ${!state.goals.length ? `<div class="card empty"><p>Un objetivo agrupa proyectos, hábitos y eventos, y tiene su propio mapa. Un proyecto tiene hitos y logros.</p>
+    ${!state.goals.length ? `<div class="card empty"><p>Un objetivo agrupa proyectos y tareas, y tiene su propio mapa. Un proyecto tiene hitos y logros.</p>
       <button type="button" class="btn primary" data-act="new-goal">Crear un objetivo</button></div>` : ''}
     ${state.goals.length && !projects.length ? `<button type="button" class="btn block dashed" data-act="new-project">+ Nuevo proyecto</button>` : ''}
     ${archived.length ? `<p class="hint">${archived.length} ${archived.length === 1 ? 'tarea archivada' : 'tareas archivadas'}: siguen contando en los días pasados del mapa.</p>` : ''}
@@ -1169,12 +1311,12 @@ function sheetItem({ id, goalId, projectId }) {
   const qty = !!it?.target;
   const g = it ? it.goalId : goalId || null;
   return `
-  <h2 id="sheet-title">${it ? `Editar ${kind === 'habit' ? 'hábito' : 'evento'}` : 'Añadir'}</h2>
+  <h2 id="sheet-title">${it ? 'Editar tarea' : 'Nueva tarea'}</h2>
   <form data-form="item" data-id="${it?.id || ''}">
     ${it ? `<input type="hidden" name="kind" value="${kind}">` : `
-    <div class="seg" role="group" aria-label="Tipo">
-      <button type="button" data-act="kind" data-kind="habit" aria-pressed="${kind === 'habit'}">Hábito</button>
-      <button type="button" data-act="kind" data-kind="event" aria-pressed="${kind === 'event'}">Evento</button>
+    <div class="seg" role="group" aria-label="Ritmo">
+      <button type="button" data-act="kind" data-kind="habit" aria-pressed="${kind === 'habit'}">Se repite</button>
+      <button type="button" data-act="kind" data-kind="event" aria-pressed="${kind === 'event'}">Una vez</button>
     </div>
     <input type="hidden" name="kind" value="${kind}">`}
     <div class="field">
@@ -1195,6 +1337,14 @@ function sheetItem({ id, goalId, projectId }) {
     <div class="field">
       <label for="f-time">Hora (opcional)</label>
       <input id="f-time" name="time" type="time" class="input" value="${esc(it?.time || '')}">
+    </div>
+    <div class="field">
+      <div class="label">Cómo se cumple</div>
+      <div class="seg wrap" role="group" aria-label="Cómo se cumple">
+        ${[['', 'A mano'], ...Object.entries(AUTO_SOURCES).map(([k, v]) => [k, v.name])].map(([k, n]) => `<button type="button" data-act="auto-mode" data-auto="${k}" aria-pressed="${(it?.auto || '') === k}">${esc(n)}</button>`).join('')}
+      </div>
+      <input type="hidden" name="auto" value="${esc(it?.auto || '')}">
+      <p class="hint" data-auto-hint>${autoHint(it?.auto || '')}</p>
     </div>
     <div class="field">
       <div class="label">Meta</div>
@@ -1221,16 +1371,22 @@ function sheetItem({ id, goalId, projectId }) {
     <div class="actions">
       <button type="submit" class="btn primary block">${it ? 'Guardar' : 'Crear'}</button>
       ${it && kind === 'habit' ? (isPausedNow(it, today)
-        ? `<button type="button" class="btn block" data-act="pause" data-id="${it.id}">Reanudar hábito</button>
+        ? `<button type="button" class="btn block" data-act="pause" data-id="${it.id}">Reanudar tarea</button>
            <p class="hint">${pauseEnd(it, today) ? `En pausa hasta el ${esc(shortDate(pauseEnd(it, today)))}; después vuelve solo.` : 'En pausa sin fecha de vuelta.'}</p>`
         : `<div class="row pause-row">
-             <button type="button" class="btn" data-act="pause" data-id="${it.id}">Pausar hábito</button>
+             <button type="button" class="btn" data-act="pause" data-id="${it.id}">Pausar tarea</button>
              <div class="field"><label for="f-pause-until">Hasta (opcional)</label><input id="f-pause-until" type="date" class="input" min="${today}"></div>
            </div>
            <p class="hint">Pausar lo saca del cálculo (lesión, una temporada sin poder) sin borrar su historial. Para pausarlo todo, usa las vacaciones en Ajustes.</p>`) : ''}
       ${it ? `<button type="button" class="btn danger block" data-act="delete-item" data-id="${it.id}">${ui.confirmWipe === it.id ? 'Toca otra vez para eliminar' : 'Eliminar'}</button>` : ''}
     </div>
   </form>`;
+}
+
+function autoHint(auto) {
+  if (auto === 'github') return 'Se marca sola con tus commits en el repositorio del proyecto (o en cualquiera, si no tiene proyecto). Con «Cantidad», cuenta los commits.';
+  if (auto) return `Se marca sola cuando llega una sesión de ${esc(AUTO_SOURCES[auto].name)} del proyecto (o cualquiera, si no tiene proyecto). Necesita el servidor de Entropía.`;
+  return 'La marcas tú: sí o no, o una cantidad.';
 }
 
 function sheetGoal({ id }) {
@@ -2491,6 +2647,15 @@ const aiActions = {
   },
   'mcp-choose': () => syncBridge({ ask: true, choose: true, quiet: false }),
   'gh-sync': () => runGithubSync({ quiet: false }),
+  'gh-scan': () => runGithubScan(),
+  'gh-import': () => runGithubImport(),
+  'gh-new-project': (el) => {
+    const repo = el.dataset.repo;
+    if (!repo) return;
+    commit(upsertProject(state, { id: uid(), name: repo.split('/')[1] || repo, goalId: null, links: { repo: `https://github.com/${repo}` }, archived: false, created: today }));
+    toast(`Proyecto «${repo.split('/')[1] || repo}» creado con su historial.`);
+    if (ui.sheet?.type === 'settings') renderSheet();
+  },
   'gh-token-clear': () => { gh = { ...gh, token: '', login: '' }; saveGithub(gh); renderSheet(); },
   'ai-retry': (el) => {
     ai.chat = ai.chat.filter((x) => x.id !== el.dataset.m);
@@ -2798,11 +2963,75 @@ function githubSection() {
     <p class="hint">Sin token solo ve repositorios públicos y cuenta los commits de todos. Para privados, crea un token «fine-grained» de solo lectura (Contents y Pull requests). Se guarda solo en este dispositivo y no va en la copia.</p>
     ${gh.at ? `<p class="hint">Última vez: ${timeAgo(gh.at)}${gh.error ? ` · ${esc(gh.error)}` : ''}.</p>` : ''}
     <button type="button" class="btn block" data-act="gh-sync" ${ui.ghBusy || !list.length ? 'disabled' : ''}>${ui.ghBusy ? 'Trayendo…' : 'Traer actividad ahora'}</button>
+    ${githubHistory()}
   </div>`;
+}
+
+/** Historial completo: primero se mira en qué años hay actividad y luego se traen los elegidos. */
+function githubHistory() {
+  const imported = Object.entries(state.activity?.github || {});
+  const total = imported.reduce((n, [, d]) => n + Object.values(d).reduce((a, b) => a + b, 0), 0);
+  const linked = projectRepos(state);
+  const loose = unlinkedRepos(state, linked).slice(0, 8);
+  const scan = ui.ghScan;
+  let body;
+  if (!gh.token) body = '<p class="hint">Para traer el historial hace falta un token (arriba). GitHub no deja consultarlo sin él.</p>';
+  else if (scan === 'busy') body = '<p class="hint">Mirando en qué años tienes actividad…</p>';
+  else if (scan?.years) {
+    body = scan.years.length ? `
+      <p class="hint">${scan.login ? `Cuenta ${esc(scan.login)}. ` : ''}Hay actividad en ${scan.years.length === 1 ? 'este año' : 'estos años'}. Marca los que quieras traer.</p>
+      <div class="year-pick" data-years>${scan.years.map((y, i) => `
+        <label><input type="checkbox" name="gh-year" value="${y.year}" ${i < 2 ? 'checked' : ''}><span>${y.year}${y.year === fromKey(today).getFullYear() ? ' (este año)' : ''}</span>
+        <span>${y.commits} commits${y.private ? ` · ${y.private} en privados que el token no ve` : ''}</span></label>`).join('')}</div>
+      <button type="button" class="btn primary block" data-act="gh-import" ${ui.ghImport ? 'disabled' : ''}>${ui.ghImport ? esc(ui.ghImport) : 'Traer los años marcados'}</button>`
+      : '<p class="hint">GitHub no muestra actividad en esta cuenta.</p>';
+  } else {
+    body = `<button type="button" class="btn block" data-act="gh-scan">Buscar años con actividad</button>
+      ${typeof scan === 'string' ? `<p class="hint" style="color:#FF8A75">${esc(scan)}</p>` : ''}`;
+  }
+  return `
+    <h3 class="section-title" style="margin-top:12px">Historial de GitHub</h3>
+    <p class="hint">Trae cuántos commits hiciste cada día, en todos tus repositorios, de los años que elijas. Va al registro: se ve en el mapa (modo Actividad) y en los carriles de cada proyecto, y cumple las tareas que se marcan solas con GitHub.</p>
+    ${total ? `<p class="hint">Ya tienes ${total} commits de ${imported.length} ${imported.length === 1 ? 'repositorio' : 'repositorios'}.</p>` : ''}
+    ${body}
+    ${loose.length ? `<p class="hint">Repositorios sin proyecto: puedes crear uno para cada uno y verlos en Proyectos.</p>
+      <ul class="backup-sum">${loose.map((r) => `<li><span class="mono">${esc(r.repo)}</span> · ${r.commits} commits · <button type="button" class="link-btn" data-act="gh-new-project" data-repo="${esc(r.repo)}">Crear proyecto</button></li>`).join('')}</ul>` : ''}`;
+}
+
+async function runGithubScan() {
+  ui.ghScan = 'busy';
+  renderSheet();
+  try {
+    ui.ghScan = await scanYears({ token: gh.token });
+  } catch (err) {
+    ui.ghScan = err.message || 'No se pudo hablar con GitHub.';
+  }
+  if (ui.sheet?.type === 'settings') renderSheet();
+}
+
+async function runGithubImport() {
+  const years = [...document.querySelectorAll('[data-years] input[name=gh-year]:checked')].map((i) => Number(i.value)).sort((a, b) => b - a);
+  if (!years.length) { toast('Marca al menos un año.'); return; }
+  let note;
+  try {
+    const r = await importHistory(state, years, { token: gh.token, onYear: (y) => { ui.ghImport = `Trayendo ${y}…`; if (ui.sheet?.type === 'settings') renderSheet(); } });
+    if (r.state !== state) commit(r.state);
+    const n = Object.values(r.repos).reduce((a, b) => a + b, 0);
+    const nr = Object.keys(r.repos).length;
+    note = n ? `${n} ${n === 1 ? 'commit' : 'commits'} de ${nr} ${nr === 1 ? 'repositorio' : 'repositorios'} en ${r.days} ${r.days === 1 ? 'día' : 'días'}.` : 'No había commits en esos años.';
+  } catch (err) {
+    note = err.message || 'No se pudo traer el historial.';
+  } finally {
+    ui.ghImport = null;
+    if (ui.sheet?.type === 'settings') renderSheet();
+    toast(note);
+  }
 }
 
 // ——— Servidor de Entropía (remoto) ———
 let remote = loadRemote();
+// Las sesiones de Claude Code y Codex también van al registro (sesiones por proyecto y día).
+{ const s2 = withSessions(state, remote.sessions); if (s2 !== state) { state = s2; save(state); } }
 
 async function runRemoteSync({ quiet = true } = {}) {
   if (!remoteOn(remote) || !state.settings.onboarded || ui.remoteBusy) return;
@@ -2815,6 +3044,7 @@ async function runRemoteSync({ quiet = true } = {}) {
     remote = r.remote;
     saveRemote(remote);
     if (r.state !== state) { state = r.state; winCache = new Map(); save(state); }
+    { const s2 = withSessions(state, remote.sessions); if (s2 !== state) { state = s2; save(state); } }
     if (r.applied.length) note = `${r.applied.length} ${r.applied.length === 1 ? 'cambio' : 'cambios'} de agentes externos aplicados.`;
     if (r.failed.length) note = `${note ? `${note} ` : ''}${r.failed.length} no se pudieron aplicar.`;
     if (!note && !quiet) note = 'Sincronizado con el servidor.';
@@ -3473,6 +3703,14 @@ const actions = {
     el.setAttribute('aria-pressed', el.getAttribute('aria-pressed') !== 'true');
     el.closest('form').querySelector('[data-days-error]').hidden = true;
   },
+  'auto-mode': (el) => {
+    const form = el.closest('form');
+    const a = el.dataset.auto;
+    form.elements.auto.value = a;
+    form.querySelectorAll('[data-act=auto-mode]').forEach((b) => b.setAttribute('aria-pressed', b === el));
+    form.querySelector('[data-auto-hint]').innerHTML = autoHint(a);
+    if (a && form.elements.unit && (!form.elements.unit.value || form.elements.unit.value === 'vasos')) form.elements.unit.value = AUTO_SOURCES[a].unit[1];
+  },
   'qty-mode': (el) => {
     const form = el.closest('form');
     form.elements.qty.value = el.dataset.q;
@@ -3489,7 +3727,7 @@ const actions = {
     const wasPaused = isPausedNow(it, today);
     const until = el.closest('.sheet')?.querySelector('#f-pause-until')?.value || null;
     commit(togglePause(state, it.id, today, until));
-    toast(wasPaused ? 'Hábito reanudado.' : until ? `En pausa hasta el ${shortDate(until)}. Luego vuelve solo.` : 'Hábito en pausa. Su historial se queda.');
+    toast(wasPaused ? 'Tarea reanudada.' : until ? `En pausa hasta el ${shortDate(until)}. Luego vuelve solo.` : 'Tarea en pausa. Su historial se queda.');
     closeSheet();
   },
   'end-break': (el) => {
@@ -3614,6 +3852,8 @@ const actions = {
   },
   'map-goal': (el) => { ui.mapGoal = el.dataset.id || null; render(); },
   'map-sel': (el) => { ui.mapSel = el.dataset.day; render(); },
+  'map-mode': (el) => { ui.mapMode = el.dataset.mode === 'act' ? 'act' : 'cump'; render(); },
+  'map-lane': (el) => { ui.mapLane = el.dataset.id || 'todo'; render(); },
   'map-year': (el) => { ui.mapYear += Number(el.dataset.delta); render(); },
   'export-json': async () => {
     const withDate = { ...state, settings: { ...state.settings, lastBackup: today } };
@@ -3755,11 +3995,12 @@ const forms = {
       time: f.elements.time.value || null,
       target,
       unit: qty ? f.elements.unit.value.trim() : '',
+      auto: AUTO_SOURCES[f.elements.auto?.value] ? f.elements.auto.value : null,
     };
     if (!item.name) { f.elements.name.focus(); return; }
     commit(upsertItem(state, item));
     closeSheet();
-    toast(old ? 'Guardado.' : kind === 'habit' ? 'Hábito creado. Empieza a contar hoy.' : 'Evento creado.');
+    toast(old ? 'Guardado.' : item.auto ? `Tarea creada. Se marca sola con ${AUTO_SOURCES[item.auto].name}.` : kind === 'habit' ? 'Tarea creada. Empieza a contar hoy.' : 'Tarea creada.');
   },
   modes: (f) => {
     const v = { auto: f.elements.auto.checked, planear: f.elements.planear.value, hacer: f.elements.hacer.value, cerrar: f.elements.cerrar.value };
