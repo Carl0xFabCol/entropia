@@ -902,6 +902,58 @@ pre.code { margin: 0 0 12px; padding: 10px 12px; border-radius: 10px; background
 .btn svg { width: 16px; height: 16px; }
 .chip svg { width: 14px; height: 14px; }
 
+/* ——— Cuenta ——— */
+.avatar-btn { border: 0; padding: 0; background: none; border-radius: 50%; }
+.avatar { position: relative; width: 44px; height: 44px; border-radius: 50%; background: var(--amber-4); color: var(--amber); font: 700 18px var(--display); display: inline-flex; align-items: center; justify-content: center; flex: none; }
+.avatar img { width: 100%; height: 100%; border-radius: 50%; object-fit: cover; }
+.avatar.lg { width: 60px; height: 60px; font-size: 24px; }
+.avatar .adot { position: absolute; right: -1px; bottom: -1px; width: 12px; height: 12px; border: 2px solid var(--bg); }
+.adot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: var(--amber); flex: none; }
+.adot.off { background: var(--dim); }
+.adot.bad { background: #FF8A75; }
+.adot.busy { background: var(--amber-2); animation: adot 1s ease-in-out infinite alternate; }
+@keyframes adot { from { opacity: 1; } to { opacity: 0.35; } }
+@media (prefers-reduced-motion: reduce) { .adot.busy { animation: none; } }
+.sync-foot { display: flex; align-items: center; justify-content: center; gap: 8px; margin: 4px 0 0; font-size: 12px; color: var(--muted); }
+.acct-card { background: var(--surface-2); border-color: var(--line-2); display: flex; flex-direction: column; gap: 14px; }
+.acct-card-top { display: flex; gap: 14px; align-items: flex-start; }
+.acct-card h3 { margin: 0 0 4px; font-size: 16px; font-weight: 600; }
+.acct-card .hint { font-size: 14px; line-height: 1.45; }
+.acct-ico { width: 40px; height: 40px; border-radius: 12px; background: var(--amber-4); color: var(--amber); display: inline-flex; align-items: center; justify-content: center; flex: none; }
+.acct-ico svg { width: 20px; height: 20px; }
+.acct-row { width: 100%; display: flex; align-items: center; gap: 14px; text-align: left; color: inherit; font: inherit; margin: 8px 0 16px; }
+.acct-row .hint { display: block; }
+.acct-head { display: flex; align-items: center; gap: 14px; margin-bottom: 16px; }
+.acct-head h2 { margin: 0; }
+.grow { flex: 1; min-width: 0; }
+.block { display: block; }
+.strong { font-weight: 600; }
+.hint.big { font-size: 14px; line-height: 1.5; }
+.form-error { margin: 0; font-size: 14px; color: #FF8A75; }
+.danger-text { color: #FF8A75; }
+.sync-row { display: flex; align-items: center; gap: 10px; padding: 10px 14px; font-size: 14px; }
+.card.list { padding: 0 16px; }
+.card.list .setting span .hint { display: block; }
+.card.mini { padding: 12px 14px; }
+.card.mini .v { margin-top: 6px; font: 600 20px var(--display); }
+.new-key { display: flex; flex-direction: column; gap: 10px; }
+.prov-btn { display: flex; align-items: center; justify-content: center; gap: 12px; height: 52px; font-weight: 600; }
+.prov-btn svg { width: 20px; height: 20px; }
+.prov-btn.google { background: var(--text); color: var(--bg); border-color: var(--text); }
+.prov-btn .g { width: 22px; height: 22px; border-radius: 50%; background: var(--bg); color: var(--text); font: 700 13px Inter, sans-serif; display: inline-flex; align-items: center; justify-content: center; }
+.or { display: flex; align-items: center; gap: 12px; color: var(--muted); font-size: 13px; }
+.or::before, .or::after { content: ''; flex: 1; height: 1px; background: var(--line); }
+.code-input { height: 64px; text-align: center; font: 600 30px var(--display); letter-spacing: 0.4em; }
+.choice { display: flex; gap: 12px; align-items: flex-start; padding: 14px 16px; border-radius: 14px; border: 1px solid var(--line); background: var(--surface); cursor: pointer; }
+.choice.on { border: 2px solid var(--amber); padding: 13px 15px; }
+.choice input { margin: 3px 0 0; accent-color: var(--amber); width: 18px; height: 18px; flex: none; }
+.choice strong { display: block; font-weight: 600; font-size: 15px; }
+.choice .hint { display: block; margin-top: 2px; font-size: 13px; line-height: 1.45; }
+.sheet form.row { flex-direction: row; gap: 10px; }
+.sheet form.row .input { flex: 1; min-width: 0; height: 44px; }
+.acct-card .row { padding-right: 64px; }
+#ts-box:empty { display: none; }
+
 /* ——— Registro por fuente y carriles ——— */
 .registry { display: flex; flex-direction: column; gap: 8px; margin-top: 4px; }
 .reg-row { display: flex; gap: 10px; align-items: flex-start; padding: 8px 10px; border: 1px solid var(--line); border-radius: 12px; }
