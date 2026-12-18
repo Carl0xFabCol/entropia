@@ -8,7 +8,19 @@ Un Cloudflare Worker con base de datos D1, el plan gratuito basta. Hace tres cos
 
 Los datos se guardan en tu cuenta de Cloudflare. Todo va protegido con un token que solo conoces tú.
 
-## Desplegarlo (una vez, unos 10 minutos)
+## Desplegarlo desde GitHub (sin ordenador)
+
+El workflow `.github/workflows/servidor.yml` lo despliega solo cada vez que cambian `server/`, `js/` o `mcp/` en main (y a mano, desde Actions → Servidor → Run workflow). La primera vez crea la base de datos. Necesita tres secretos en el repositorio (Settings → Secrets and variables → Actions):
+
+| Secreto | De dónde sale |
+| --- | --- |
+| `CLOUDFLARE_API_TOKEN` | Cloudflare → My Profile → API Tokens → Create Token → Custom token, con permisos Account · Workers Scripts · Edit y Account · D1 · Edit |
+| `CLOUDFLARE_ACCOUNT_ID` | Cloudflare → Workers & Pages: aparece como Account ID en la columna derecha |
+| `ENTROPIA_TOKEN` | Una contraseña larga inventada por ti (24 caracteres o más). Es la que pondrás en la app y en los agentes |
+
+Antes del primer despliegue, entra una vez en Workers & Pages para que Cloudflare te asigne tu subdominio `<tu-cuenta>.workers.dev`. La dirección final aparece en el resumen de la ejecución del workflow.
+
+## Desplegarlo desde tu ordenador (una vez, unos 10 minutos)
 
 Necesitas Node y una cuenta gratuita de Cloudflare. En la carpeta `server/` del repositorio:
 
