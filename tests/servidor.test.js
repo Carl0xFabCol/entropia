@@ -1,34 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { handleRequest, projectFor, cleanEvent, mergeSession } from '../server/src/core.js';
-import { parseInbox, readStateFile, stateFileText, INBOX_APP } from '../js/bridge.js';
+import { stateFileText } from '../js/bridge.js';
+import { memoryStore } from './memory-store.js';
 import { emptyState, upsertProject } from '../js/store.js';
 import { transcriptStats, claudeEvent, codexEvent, contextOutput } from '../server/hooks/entropia-hook.mjs';
-
-// Almacén en memoria con la misma interfaz que d1.js.
-function memoryStore() {
-  let snap = null; let ops = []; const sessions = new Map(); let messages = [];
-  return {
-    readStateText: async () => snap,
-    readState: async () => (snap ? readStateFile(snap) : { ok: false, error: 'El servidor aún no tiene tus datos.' }),
-    writeState: async (t) => { snap = t; },
-    readInbox: async () => parseInbox(JSON.stringify({ app: INBOX_APP, ops })),
-    addOp: async (op) => { ops.push(op); },
-    ackOps: async (ids) => { ops = ops.filter((o) => !ids.includes(o.id)); },
-    getSession: async (id) => sessions.get(id) || null,
-    putSession: async (s) => { sessions.set(s.id, s); },
-    listSessions: async (n) => [...sessions.values()].sort((a, b) => b.updated.localeCompare(a.updated)).slice(0, n),
-    addMessage: async (m) => { messages.push(m); },
-    listMessages: async () => [...messages].reverse(),
-    takeMessages: async (pid, sid) => {
-      const now = new Date().toISOString();
-      const out = messages.filter((m) => !m.delivered && (!m.projectId || m.projectId === pid));
-      out.forEach((m) => { m.delivered = now; m.deliveredTo = sid; });
-      return out.map((m) => ({ id: m.id, texto: m.text, creado: m.created }));
-    },
-    deleteMessage: async (id) => { messages = messages.filter((m) => m.id !== id); },
-  };
-}
 
 const env = { ENTROPIA_TOKEN: 'secreto-de-prueba', TIME_ZONE: 'Europe/Madrid' };
 const BASE = 'https://servidor.test';
@@ -125,15 +101,16 @@ test('cliente de la app: sincroniza con el servidor de principio a fin', async (
   const { syncRemote, cleanUrl, lastSessionByProject } = await import('../js/remote.js');
   const { prepareOp } = await import('../js/bridge.js');
   const st = memoryStore();
+  const own = st.forUser('owner');
   const s = state();
-  await st.addOp(prepareOp(s, 'crear_hito', { proyecto: 'p1', nombre: 'Servidor remoto' }, '2026-12-18').op);
-  await st.putSession({ id: 'codex:1', tool: 'codex', session: '1', started: '2026-12-18T09:00:00Z', updated: '2026-12-18T10:00:00Z', projectId: 'p1' });
+  await own.addOp(prepareOp(s, 'crear_hito', { proyecto: 'p1', nombre: 'Servidor remoto' }, '2026-12-18').op);
+  await own.putSession({ id: 'codex:1', tool: 'codex', session: '1', started: '2026-12-18T09:00:00Z', updated: '2026-12-18T10:00:00Z', projectId: 'p1' });
   const fetchFn = (url, init) => handleRequest(new Request(url, init), env, st);
   const r = await syncRemote(s, { url: BASE, token: env.ENTROPIA_TOKEN, seen: [], sessions: [], messages: [] }, { fetchFn });
   assert.equal(r.applied.length, 1);
   assert.equal(r.state.milestones[0].name, 'Servidor remoto');
-  assert.equal((await st.readInbox()).ops.length, 0);
-  assert.equal((await st.readState()).state.milestones.length, 1, 'la foto del servidor ya lleva el hito');
+  assert.equal((await own.readInbox()).ops.length, 0);
+  assert.equal((await own.readState()).state.milestones.length, 1, 'la foto del servidor ya lleva el hito');
   assert.equal(lastSessionByProject(r.remote.sessions).p1.tool, 'codex');
   await assert.rejects(syncRemote(s, { url: BASE, token: 'mal', seen: [] }, { fetchFn }), /token/);
   assert.equal(cleanUrl('mi-servidor.workers.dev/'), 'https://mi-servidor.workers.dev');

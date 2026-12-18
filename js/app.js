@@ -20,6 +20,8 @@ import { STATE_FILE, INBOX_FILE, parseInbox, inboxText, stateFileText, applyOps,
 import { loadGithub, saveGithub, syncGithub, githubProjects, parseRepo, whoAmI } from './github.js';
 import { CARDS, CARD_NAMES, NEWS_SOURCES, TOPIC_MAX, panelConfig, loadPanelCache, savePanelCache, cleanGhUser, fetchRecentRepos, repoStats, heatLevel, agentStats, isActive, sessionMins, tokensOf, shortTokens, shortMinutes, fetchNews, newsKey } from './panel.js';
 import { loadRemote, saveRemote, remoteOn, cleanUrl, syncRemote, sendMessage, deleteMessage, TOOL_NAMES, lastSessionByProject, sessionMinutes } from './remote.js';
+import { SERVER_URL } from './config.js';
+import { authConfig, startEmail, verifyEmail, redeemTicket, oauthStart, getMe, renameMe, logout, closeSession, unlink, newKey, dropKey, deleteAccount, accountState, deviceLabel, markedDays, firstSyncPlan, mergeStates, readReturn, initialOf, PROVIDER_LABELS } from './account.js';
 import { icons } from './icons.js';
 import * as reminders from './reminders.js';
 import { makeBackup, backupFileName, readBackup, summarize, isEmpty } from './backup.js';
@@ -111,6 +113,7 @@ function commit(next) {
   state = next;
   winCache = new Map();
   save(state);
+  markChanged();
   bridgeSoon();
   render();
   reminders.schedule(state.settings, () => dayStats(state, today, today));
@@ -469,12 +472,14 @@ function viewHoy() {
   <main class="screen hoy">
     <header class="head">
       <div>
-        <div class="kicker">${esc(capitalize(longDate(key)))}</div>
+        <div class="kicker">${signedIn() && isToday && mode === 'planear' ? `${esc(greeting())}, ${esc(remote.user.name)} · ` : ''}${esc(capitalize(longDate(key)))}</div>
         <h1>${isToday ? 'Hoy' : 'Ayer'}</h1>
       </div>
       <div class="head-actions">
         <button type="button" class="btn sm ghost" data-act="hoy-day" data-day="${isToday ? yesterday : today}">${isToday ? 'Ayer' : 'Volver a hoy'}</button>
-        <button type="button" class="icon-btn" data-act="settings" aria-label="Ajustes">${icons.gear}</button>
+        ${signedIn()
+    ? `<button type="button" class="avatar-btn" data-act="account-open" aria-label="Tu cuenta (${esc(remote.user.name)}): ${esc(syncLine())}">${avatarHtml(remote.user)}</button>`
+    : `<button type="button" class="icon-btn" data-act="settings" aria-label="Ajustes">${icons.gear}</button>`}
       </div>
     </header>
 
@@ -491,6 +496,8 @@ function viewHoy() {
       ${hero}
       ${prog}
       ${sections}
+      ${accountCard()}
+      ${signedIn() && isToday ? `<p class="sync-foot"><i class="adot ${ui.remoteBusy ? 'busy' : remote.error ? 'bad' : 'ok'}" aria-hidden="true"></i>${esc(syncLine())}</p>` : ''}
     </div>
   </main>
   ${nav('hoy')}`;
@@ -1050,6 +1057,7 @@ function viewOnboarding() {
       <div class="months" aria-hidden="true">${months}</div>
       <div class="stack">
         <button type="button" class="btn primary block" data-act="onb-next">Empezar</button>
+        ${serverUrl() ? '<button type="button" class="btn block" data-act="account-open">Entrar o crear cuenta</button>' : ''}
         <label class="btn ghost block" for="import-file-onb">Ya uso Entropía: restaurar una copia</label>
         <input id="import-file-onb" type="file" accept=".json,application/json,text/plain" class="sr-only" data-import>
       </div>
@@ -1393,6 +1401,7 @@ function sheetSettings() {
   const iosHint = /iphone|ipad/i.test(navigator.userAgent) && !matchMedia('(display-mode: standalone)').matches;
   return `
   <h2 id="sheet-title">Ajustes</h2>
+  ${accountSettingsRow()}
   <form data-form="settings">
     <div>
       <div class="setting"><label for="s-theme">Tema claro</label>
@@ -1412,7 +1421,7 @@ function sheetSettings() {
   ${bridgeSection()}
   <div class="stack" style="margin-top:24px">
     <h3 class="section-title">Tus datos</h3>
-    <p class="hint">Todo se guarda solo en este dispositivo${s.ai ? ' (salvo lo que envías a la IA cuando hablas con ella)' : ''}. La copia es un archivo con todos tus objetivos, hábitos, días y ajustes: guárdala en la nube o envíatela, y restáurala en otro dispositivo para seguir donde lo dejaste.</p>
+    <p class="hint">${signedIn() ? 'Todo se guarda en este dispositivo y en tu cuenta' : 'Todo se guarda solo en este dispositivo'}${s.ai ? ' (salvo lo que envías a la IA cuando hablas con ella)' : ''}. La copia es un archivo con todos tus objetivos, hábitos, días y ajustes: guárdala en la nube o envíatela, y restáurala en otro dispositivo para seguir donde lo dejaste.</p>
     <p class="hint">${lastBackupText()}</p>
     <button type="button" class="btn primary block" data-act="export-json">Guardar copia de seguridad</button>
     <label class="btn block" for="import-file">Restaurar una copia</label>
@@ -1512,7 +1521,7 @@ function sheetRestore(sh) {
 function renderSheet() {
   const s = ui.sheet;
   if (!s) { sheetRoot.innerHTML = ''; return; }
-  const body = { item: sheetItem, goal: sheetGoal, project: sheetProject, milestone: sheetMilestone, win: sheetWin, money: sheetMoney, asset: sheetAsset, cats: sheetCats, qty: sheetQty, settings: sheetSettings, modes: sheetModes, restore: sheetRestore, 'ai-models': sheetModels, 'ai-prov': sheetProviders, 'ai-history': sheetHistory, 'ai-memory': sheetMemory, sessions: sheetSessions, 'panel-cards': sheetPanelCards, 'panel-news': sheetPanelNews }[s.type](s);
+  const body = { item: sheetItem, goal: sheetGoal, project: sheetProject, milestone: sheetMilestone, win: sheetWin, money: sheetMoney, asset: sheetAsset, cats: sheetCats, qty: sheetQty, settings: sheetSettings, modes: sheetModes, restore: sheetRestore, 'ai-models': sheetModels, 'ai-prov': sheetProviders, 'ai-history': sheetHistory, 'ai-memory': sheetMemory, sessions: sheetSessions, entrar: sheetEntrar, datos: sheetDatos, cuenta: sheetCuenta, 'panel-cards': sheetPanelCards, 'panel-news': sheetPanelNews }[s.type](s);
   const wasOpen = !!sheetRoot.firstElementChild;
   // Al repintar una hoja abierta se conserva dónde estaba el scroll.
   const prev = wasOpen && sheetRoot.querySelector('.sheet');
@@ -2811,12 +2820,13 @@ async function runRemoteSync({ quiet = true } = {}) {
   if (ui.sheet?.type === 'settings') renderSheet();
   let note = null;
   try {
-    const r = await syncRemote(state, remote);
+    const r = await syncRemote(state, remote, { changedAt: changedAt() });
     remote = r.remote;
     saveRemote(remote);
     if (r.state !== state) { state = r.state; winCache = new Map(); save(state); }
     if (r.applied.length) note = `${r.applied.length} ${r.applied.length === 1 ? 'cambio' : 'cambios'} de agentes externos aplicados.`;
     if (r.failed.length) note = `${note ? `${note} ` : ''}${r.failed.length} no se pudieron aplicar.`;
+    if (r.pulled === 'bajado' && !quiet) note = 'Traídos los cambios de tus otros dispositivos.';
     if (!note && !quiet) note = 'Sincronizado con el servidor.';
   } catch (err) {
     remote = { ...remote, error: err.message };
@@ -2887,6 +2897,17 @@ function sheetSessions() {
 }
 
 function remoteSection() {
+  if (signedIn()) {
+    return `
+  <div class="stack" style="margin-top:24px">
+    <h3 class="section-title">Servidor de Entropía</h3>
+    <p class="hint">Conectado con tu cuenta en <span class="mono">${esc((() => { try { return new URL(remote.url).host; } catch { return remote.url; } })())}</span>. Las claves para Claude Code, Codex y otros agentes se crean en tu cuenta.</p>
+    <div class="row">
+      <button type="button" class="btn" data-act="remote-sync" ${ui.remoteBusy ? 'disabled' : ''}>Sincronizar ahora</button>
+      <button type="button" class="btn" data-act="account-open">Tu cuenta</button>
+    </div>
+  </div>`;
+  }
   const on = remoteOn(remote);
   const status = ui.remoteBusy ? 'Sincronizando…'
     : remote.error ? `Último intento con error: ${remote.error}`
@@ -2917,6 +2938,383 @@ function remoteSection() {
     </details>
   </div>`;
 }
+
+// ——— Cuenta de Entropía ———
+// Entrar con Google, GitHub o un código por correo. La sesión va en `remote` (url + token +
+// user), así que la sincronización de siempre trabaja con la cuenta.
+const CHANGE_KEY = 'entropia:cambio';
+const CARD_KEY = 'entropia:tarjeta-cuenta';
+const markChanged = () => { try { localStorage.setItem(CHANGE_KEY, new Date().toISOString()); } catch { /* nada */ } };
+const changedAt = () => { try { return localStorage.getItem(CHANGE_KEY); } catch { return null; } };
+const serverUrl = () => cleanUrl(SERVER_URL) || (remote.url || '');
+const signedIn = () => !!(remote.user && remote.token);
+const appBack = () => `${location.origin}${location.pathname}`;
+ui.auth = { step: 'inicio', email: '', busy: false, error: '', config: null, sentAt: 0, ts: '' };
+ui.acct = null; // respuesta de /auth/me
+ui.acctBusy = false;
+ui.newKey = null; // clave recién creada: se enseña una vez
+
+function avatarHtml(user, size = '') {
+  const st = ui.remoteBusy ? 'busy' : !navigator.onLine ? 'off' : remote.error ? (/sesión/.test(remote.error) ? 'bad' : 'off') : 'ok';
+  const img = user?.avatar && /^https:\/\//.test(user.avatar) ? `<img src="${esc(user.avatar)}" alt="" referrerpolicy="no-referrer">` : esc(initialOf(user));
+  return `<span class="avatar ${size}">${img}<i class="adot ${st}"></i></span>`;
+}
+
+function syncLine() {
+  if (ui.remoteBusy) return 'Sincronizando…';
+  if (!navigator.onLine) return 'Sin conexión: los cambios se guardan aquí y se suben al volver.';
+  if (remote.error) return remote.error;
+  return remote.at ? `Guardado en tu cuenta ${relTime(remote.at)}` : 'Aún sin sincronizar';
+}
+
+/** Tarjeta al final de Hoy para quien no tiene cuenta. Vuelve a los 30 días si se cierra. */
+function accountCard() {
+  if (signedIn() || remoteOn(remote) || !serverUrl() || ui.hoyDay !== today) return '';
+  let off = 0; try { off = Number(localStorage.getItem(CARD_KEY)) || 0; } catch { /* nada */ }
+  if (Date.now() - off < 30 * 864e5) return '';
+  const days = markedDays(state);
+  return `
+    <section class="card acct-card">
+      <div class="acct-card-top">
+        <span class="acct-ico" aria-hidden="true">${icons.cloud}</span>
+        <div><h3>Tu progreso solo está en este dispositivo</h3>
+        <p class="hint">${days ? `${days} ${days === 1 ? 'día guardado' : 'días guardados'} aquí. ` : ''}Con una cuenta no se pierde si cambias de móvil y lo ves en todos tus dispositivos.</p></div>
+      </div>
+      <div class="row">
+        <button type="button" class="btn primary sm" data-act="account-open">Crear cuenta</button>
+        <button type="button" class="btn sm" data-act="account-card-off" style="flex:0 0 auto">Ahora no</button>
+      </div>
+    </section>`;
+}
+
+function greeting() {
+  const h = new Date().getHours();
+  return h < 6 ? 'Buenas noches' : h < 14 ? 'Buenos días' : h < 21 ? 'Buenas tardes' : 'Buenas noches';
+}
+
+/** Primera fila de Ajustes: la cuenta, o la invitación a entrar. */
+function accountSettingsRow() {
+  if (signedIn()) {
+    return `<button type="button" class="card acct-row" data-act="account-open">${avatarHtml(remote.user)}
+      <span class="grow"><span class="block strong">${esc(remote.user.name)}</span><span class="hint">${esc(remote.user.email)} · ${esc(syncLine())}</span></span>${icons.chev}</button>`;
+  }
+  if (!serverUrl()) return '';
+  return `<button type="button" class="card acct-row" data-act="account-open"><span class="acct-ico" aria-hidden="true">${icons.cloud}</span>
+    <span class="grow"><span class="block strong">Entrar o crear cuenta</span><span class="hint">Guarda tu progreso y llévalo a todos tus dispositivos.</span></span>${icons.chev}</button>`;
+}
+
+async function loadAuthConfig() {
+  const server = serverUrl();
+  if (!server) { ui.auth.config = { methods: {}, error: 'No hay servidor de cuentas configurado.' }; return; }
+  try { ui.auth.config = await authConfig(server); } catch (err) { ui.auth.config = { methods: {}, error: err.message }; }
+  if (ui.sheet?.type === 'entrar') { renderSheet(); mountTurnstile(); }
+}
+
+let turnstileLoading = null;
+function mountTurnstile() {
+  const key = ui.auth.config?.turnstile;
+  const box = document.getElementById('ts-box');
+  if (!key || !box || box.dataset.done) return;
+  box.dataset.done = '1';
+  turnstileLoading ||= new Promise((ok, ko) => {
+    const s = Object.assign(document.createElement('script'), { src: 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit', async: true });
+    s.onload = ok; s.onerror = ko; document.head.append(s);
+  });
+  turnstileLoading.then(() => window.turnstile?.render(box, { sitekey: key, theme: state.settings.theme === 'light' ? 'light' : 'dark', size: 'flexible', callback: (t) => { ui.auth.ts = t; } }))
+    .catch(() => { ui.auth.error = 'No se ha podido cargar la comprobación anti-robots.'; });
+}
+
+function openSignIn() {
+  ui.auth = { ...ui.auth, step: 'inicio', error: '', busy: false };
+  openSheet({ type: 'entrar' });
+  if (!ui.auth.config || ui.auth.config.error) loadAuthConfig(); else mountTurnstile();
+}
+
+function sheetEntrar() {
+  const a = ui.auth;
+  const m = a.config?.methods || {};
+  const err = a.error ? `<p class="form-error" role="alert">${esc(a.error)}</p>` : '';
+  if (a.step === 'codigo') {
+    const wait = Math.max(0, 60 - Math.round((Date.now() - a.sentAt) / 1000));
+    return `
+    <h2 id="sheet-title">Mira tu correo</h2>
+    <form data-form="auth-code" class="stack">
+      <p class="hint big">Te hemos enviado un código de 6 cifras a <strong>${esc(a.email)}</strong>. También puedes pulsar el botón del correo.</p>
+      <label for="auth-code" class="section-title">Código</label>
+      <input id="auth-code" name="code" class="input code-input num" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]*" maxlength="7" placeholder="000000" required>
+      <p class="hint">Caduca en 10 minutos. Tienes 5 intentos. ¿No llega? Mira en spam o promociones.</p>
+      ${err}
+      <button type="submit" class="btn primary block" ${a.busy ? 'disabled' : ''}>${a.busy ? 'Entrando…' : 'Entrar'}</button>
+      <div class="row-between">
+        <button type="button" class="link-btn" data-act="auth-resend" ${wait ? 'disabled' : ''}>${wait ? `Reenviar en ${wait} s` : 'Reenviar el código'}</button>
+        <button type="button" class="link-btn" data-act="auth-back">Cambiar correo</button>
+      </div>
+    </form>`;
+  }
+  const loading = !a.config;
+  const none = a.config && !m.email && !m.google && !m.github;
+  return `
+  <h2 id="sheet-title">Entrar en Entropía</h2>
+  <div class="stack">
+    <p class="hint big">Guarda tu progreso en tu cuenta y llévalo a todos tus dispositivos. Si es la primera vez, la cuenta se crea al entrar.</p>
+    ${loading ? '<p class="hint">Cargando…</p>' : ''}
+    ${a.config?.error ? `<p class="form-error" role="alert">${esc(a.config.error)}</p>` : none ? '<p class="hint">El servidor aún no tiene configurado ningún método de entrada. Se hace en server/README.md → Cuentas de usuario.</p>' : ''}
+    ${m.google ? `<button type="button" class="btn block prov-btn google" data-act="auth-oauth" data-p="google" ${a.busy ? 'disabled' : ''}><span class="g" aria-hidden="true">G</span>Continuar con Google</button>` : ''}
+    ${m.github ? `<button type="button" class="btn block prov-btn" data-act="auth-oauth" data-p="github" ${a.busy ? 'disabled' : ''}>${icons.github}Continuar con GitHub</button>` : ''}
+    ${m.email ? `
+    ${m.google || m.github ? '<div class="or"><span>o con tu correo</span></div>' : ''}
+    <form data-form="auth-email" class="stack">
+      <label for="auth-email" class="section-title">Correo electrónico</label>
+      <input id="auth-email" name="email" type="email" class="input" autocomplete="email" inputmode="email" placeholder="tu@correo.com" value="${esc(a.email)}" required>
+      <div id="ts-box"></div>
+      <button type="submit" class="btn primary block" ${a.busy ? 'disabled' : ''}>${a.busy ? 'Enviando…' : 'Enviarme un código'}</button>
+      <p class="hint">Sin contraseñas: te mandamos un código de 6 cifras cada vez que entras en un dispositivo nuevo.</p>
+    </form>` : ''}
+    ${err}
+    <button type="button" class="btn ghost block" data-act="close-sheet">Seguir sin cuenta</button>
+  </div>`;
+}
+
+/** Al entrar: guarda la sesión y decide qué hacer con los datos de este dispositivo. */
+async function afterLogin(r, server) {
+  remote = { ...remote, url: server, token: r.token, user: r.user, error: null, seen: [], at: null, baseAt: null };
+  saveRemote(remote);
+  ui.acct = null;
+  let acc = null;
+  try { acc = await accountState(remote); } catch (err) { toast(err.message); }
+  const plan = firstSyncPlan(state, acc, state.settings.onboarded);
+  if (plan === 'preguntar') { openSheet({ type: 'datos', account: acc, pick: 'juntar' }); render(); return; }
+  closeSheet();
+  if (plan === 'bajar') {
+    applyState({ ...acc.state, settings: { ...acc.state.settings, onboarded: true } });
+    remote = { ...remote, at: new Date().toISOString(), baseAt: acc.exportedAt };
+    saveRemote(remote);
+    toast(`Hola, ${r.user.name}. Tus datos ya están aquí.`);
+  } else {
+    toast(r.nuevo ? `Cuenta creada. Hola, ${r.user.name}.` : `Hola, ${r.user.name}.`);
+  }
+  render();
+  if (state.settings.onboarded) runRemoteSync();
+}
+
+function sheetDatos(sh) {
+  const here = markedDays(state);
+  const there = markedDays(sh.account.state);
+  const when = (iso) => (iso ? new Date(iso).toLocaleDateString('es-ES', { day: 'numeric', month: 'short' }) : '—');
+  const opt = (v, t, d) => `
+    <label class="choice ${sh.pick === v ? 'on' : ''}"><input type="radio" name="pick" value="${v}" ${sh.pick === v ? 'checked' : ''} data-act="datos-pick">
+      <span><strong>${t}</strong><span class="hint">${d}</span></span></label>`;
+  return `
+  <h2 id="sheet-title">Este dispositivo ya tiene datos</h2>
+  <div class="stack">
+    <p class="hint big">Tu cuenta también tiene progreso guardado. Elige con qué te quedas.</p>
+    <div class="row">
+      <div class="card mini"><div class="section-title">Este dispositivo</div><div class="v num">${here} ${here === 1 ? 'día' : 'días'}</div><div class="hint">Último cambio: ${esc(when(changedAt()))}</div></div>
+      <div class="card mini"><div class="section-title">Tu cuenta</div><div class="v num">${there} ${there === 1 ? 'día' : 'días'}</div><div class="hint">Último cambio: ${esc(when(sh.account.exportedAt))}</div></div>
+    </div>
+    <div class="stack" role="radiogroup" aria-label="Qué hacer">
+      ${opt('juntar', 'Juntar ambos', 'Se suman días, tareas, proyectos y notas. Si algo está en los dos, se queda lo de este dispositivo.')}
+      ${opt('cuenta', 'Usar los de la cuenta', 'Lo de este dispositivo se sustituye.')}
+      ${opt('dispositivo', 'Subir los de este dispositivo', 'Lo de la cuenta se sustituye.')}
+    </div>
+    <p class="hint">Antes guardamos una copia de este dispositivo. Puedes deshacerlo desde Ajustes → Tus datos.</p>
+    <button type="button" class="btn primary block" data-act="datos-ok">Continuar</button>
+  </div>`;
+}
+
+async function refreshAccount() {
+  if (!signedIn() || ui.acctBusy) return;
+  ui.acctBusy = true;
+  try { ui.acct = await getMe(remote); remote = { ...remote, user: ui.acct.user }; saveRemote(remote); } catch (err) {
+    if (err.status === 401) { remote = { ...remote, error: 'Tu sesión ha caducado. Vuelve a entrar.' }; saveRemote(remote); }
+    else toast(err.message);
+  } finally {
+    ui.acctBusy = false;
+    if (ui.sheet?.type === 'cuenta') renderSheet();
+  }
+}
+
+function sheetCuenta(sh) {
+  const u = remote.user;
+  const me = ui.acct;
+  const m = me?.methods || ui.auth.config?.methods || {};
+  const linked = new Set((me?.accounts || []).map((a) => a.provider));
+  const mail = (me?.accounts || []).find((a) => a.provider === 'email');
+  const when = (iso) => (iso ? relTime(iso) : '—');
+  const provRow = (p, label) => {
+    const on = linked.has(p);
+    if (!on && !m[p]) return '';
+    return `<div class="setting"><span>${label}</span>${on
+      ? `<button type="button" class="btn sm ghost" data-act="acct-unlink" data-p="${p}">Desvincular</button>`
+      : `<button type="button" class="btn sm" data-act="acct-link" data-p="${p}">Vincular</button>`}</div>`;
+  };
+  const expired = /sesión/.test(remote.error || '');
+  return `
+  <div class="acct-head">
+    ${avatarHtml(u, 'lg')}
+    <div class="grow"><h2 id="sheet-title">${esc(u.name)}</h2><div class="hint">${esc(u.email)}</div></div>
+  </div>
+  <div class="stack">
+    <div class="card sync-row"><i class="adot ${ui.remoteBusy ? 'busy' : remote.error ? 'bad' : 'ok'}" aria-hidden="true"></i><span class="grow">${esc(syncLine())}</span>
+      ${expired ? '<button type="button" class="btn sm primary" data-act="account-relogin">Entrar</button>' : `<button type="button" class="btn sm" data-act="remote-sync" ${ui.remoteBusy ? 'disabled' : ''}>Sincronizar</button>`}</div>
+
+    <form data-form="acct-name" class="row">
+      <input name="name" class="input" maxlength="60" value="${esc(u.name)}" aria-label="Tu nombre">
+      <button type="submit" class="btn" style="flex:0 0 auto">Guardar</button>
+    </form>
+
+    <h3 class="section-title">Formas de entrar</h3>
+    <div class="card list">
+      <div class="setting"><span>Correo con código</span><span class="hint">${esc(mail?.email || u.email)}</span></div>
+      ${provRow('google', 'Google')}${provRow('github', 'GitHub')}
+    </div>
+
+    <h3 class="section-title">Dispositivos</h3>
+    <div class="card list">${me ? me.sessions.map((s) => `
+      <div class="setting"><span><span class="block">${esc(s.device)}</span><span class="hint">${s.current ? 'Este dispositivo' : `Usado ${esc(when(s.lastUsed))}`}</span></span>
+        ${s.current ? '' : `<button type="button" class="btn sm ghost" data-act="acct-close-session" data-id="${esc(s.id)}">Cerrar</button>`}</div>`).join('') : '<p class="hint">Cargando…</p>'}</div>
+
+    <h3 class="section-title">Claves para agentes</h3>
+    <p class="hint">Para Claude Code, Codex u otros clientes MCP: una clave por herramienta, que puedes revocar cuando quieras.</p>
+    ${ui.newKey ? `<div class="card new-key"><p class="hint">Copia la clave de «${esc(ui.newKey.name)}» ahora: no se vuelve a enseñar.</p><pre class="code">${esc(ui.newKey.key)}</pre>
+      <div class="row"><button type="button" class="btn sm" data-act="acct-copy-key">Copiar</button><button type="button" class="btn sm ghost" data-act="acct-key-done">Listo</button></div>
+      <p class="hint">Claude Code: <span class="mono">claude mcp add --transport http entropia ${esc(remote.url)}/mcp --header "Authorization: Bearer ${esc(ui.newKey.key)}"</span></p></div>` : ''}
+    <div class="card list">${me ? me.keys.map((k) => `
+      <div class="setting"><span><span class="block">${esc(k.name)}</span><span class="hint">${k.lastUsed ? `Usada ${esc(when(k.lastUsed))}` : 'Sin usar todavía'}</span></span>
+        <button type="button" class="btn sm ghost" data-act="acct-drop-key" data-id="${esc(k.id)}">Revocar</button></div>`).join('') : ''}
+      <form data-form="acct-key" class="row" style="padding:8px 0">
+        <input name="name" class="input" maxlength="60" placeholder="Claude Code · portátil" aria-label="Nombre de la clave">
+        <button type="submit" class="btn" style="flex:0 0 auto">Nueva clave</button>
+      </form>
+    </div>
+
+    <div class="stack">
+      <button type="button" class="btn block" data-act="settings">Ajustes</button>
+      ${sh.out ? `
+      <div class="card stack"><p class="hint big">¿Qué hacemos con los datos de este dispositivo?</p>
+        <button type="button" class="btn block" data-act="acct-logout" data-keep="1">Dejarlos aquí</button>
+        <button type="button" class="btn danger block" data-act="acct-logout" data-keep="0">Borrarlos de este dispositivo</button>
+        <p class="hint">Siguen guardados en tu cuenta.</p></div>`
+      : '<button type="button" class="btn block" data-act="acct-logout-ask">Cerrar sesión</button>'}
+    </div>
+    <div class="row-between">
+      <button type="button" class="link-btn" data-act="export-json">Exportar mis datos</button>
+      <button type="button" class="link-btn danger-text" data-act="acct-delete-ask">Borrar cuenta</button>
+    </div>
+    ${sh.del ? `
+    <form data-form="acct-delete" class="card stack">
+      <p class="hint big">Se borran tu cuenta y todo lo guardado en el servidor: datos, sesiones de agentes, mensajes y claves. Este dispositivo conserva su copia. Escribe tu correo para confirmar.</p>
+      <input name="confirm" type="email" class="input" placeholder="${esc(u.email)}" aria-label="Tu correo" autocomplete="off">
+      <button type="submit" class="btn danger block">Borrar mi cuenta</button>
+    </form>` : ''}
+  </div>`;
+}
+
+/** Vuelta del correo o de Google/GitHub: ?acceso=…, ?acceso_error=… o ?vinculado=… */
+async function handleAuthReturn() {
+  const ret = readReturn(location.href);
+  if (!ret) return;
+  history.replaceState(null, '', ret.clean);
+  if (ret.error) { toast(ret.error); return; }
+  if (ret.linked) { toast(`${PROVIDER_LABELS[ret.linked] || ret.linked} vinculado a tu cuenta.`); if (signedIn()) { openSheet({ type: 'cuenta' }); refreshAccount(); } return; }
+  const server = serverUrl();
+  if (!server) { toast('No hay servidor de cuentas configurado.'); return; }
+  toast('Entrando…');
+  try { await afterLogin(await redeemTicket(server, { ticket: ret.ticket, device: deviceLabel() }), server); } catch (err) { toast(err.message); }
+}
+
+const accountActions = {
+  'account-open': () => (signedIn() ? (openSheet({ type: 'cuenta' }), refreshAccount()) : openSignIn()),
+  'account-relogin': () => openSignIn(),
+  'account-card-off': () => { try { localStorage.setItem(CARD_KEY, String(Date.now())); } catch { /* nada */ } render(); },
+  'auth-back': () => { ui.auth = { ...ui.auth, step: 'inicio', error: '' }; renderSheet(); mountTurnstile(); },
+  'auth-resend': async () => {
+    ui.auth = { ...ui.auth, busy: true, error: '' }; renderSheet();
+    try { await startEmail(serverUrl(), { email: ui.auth.email, back: appBack(), turnstile: ui.auth.ts }); ui.auth.sentAt = Date.now(); toast('Código reenviado.'); } catch (err) { ui.auth.error = err.message; }
+    ui.auth.busy = false; renderSheet();
+  },
+  'auth-oauth': async (el) => {
+    ui.auth = { ...ui.auth, busy: true, error: '' }; renderSheet();
+    try { location.href = (await oauthStart(serverUrl(), { provider: el.dataset.p, back: appBack() })).url; } catch (err) { ui.auth = { ...ui.auth, busy: false, error: err.message }; renderSheet(); }
+  },
+  'datos-pick': (el) => { ui.sheet = { ...ui.sheet, pick: el.value }; renderSheet(); },
+  'datos-ok': () => {
+    const sh = ui.sheet;
+    try { localStorage.setItem(UNDO_KEY, JSON.stringify(state)); } catch { /* sin espacio */ }
+    const acc = sh.account.state;
+    const next = sh.pick === 'cuenta' ? { ...acc, settings: { ...acc.settings, onboarded: true } } : sh.pick === 'juntar' ? mergeStates(state, acc) : state;
+    closeSheet();
+    if (next !== state) applyState(next);
+    // A partir de aquí manda este dispositivo: la siguiente sincronización sube lo elegido.
+    remote = { ...remote, at: new Date().toISOString(), baseAt: new Date().toISOString() };
+    saveRemote(remote);
+    markChanged();
+    toast(sh.pick === 'cuenta' ? 'Listo: usas los datos de tu cuenta.' : sh.pick === 'juntar' ? 'Listo: datos juntados.' : 'Listo: se suben los de este dispositivo.');
+    runRemoteSync();
+  },
+  'acct-link': async (el) => {
+    try { location.href = (await oauthStart(remote.url, { provider: el.dataset.p, back: appBack(), token: remote.token })).url; } catch (err) { toast(err.message); }
+  },
+  'acct-unlink': async (el) => { try { await unlink(remote, el.dataset.p); toast('Desvinculado.'); refreshAccount(); } catch (err) { toast(err.message); } },
+  'acct-close-session': async (el) => { try { await closeSession(remote, el.dataset.id); refreshAccount(); } catch (err) { toast(err.message); } },
+  'acct-drop-key': async (el) => { try { await dropKey(remote, el.dataset.id); toast('Clave revocada.'); refreshAccount(); } catch (err) { toast(err.message); } },
+  'acct-copy-key': async () => { try { await navigator.clipboard.writeText(ui.newKey.key); toast('Copiada.'); } catch { toast('No se ha podido copiar: selecciónala a mano.'); } },
+  'acct-key-done': () => { ui.newKey = null; renderSheet(); },
+  'acct-logout-ask': () => { ui.sheet = { ...ui.sheet, out: true }; renderSheet(); },
+  'acct-delete-ask': () => { ui.sheet = { ...ui.sheet, del: !ui.sheet.del }; renderSheet(); },
+  'acct-logout': async (el) => {
+    try { await logout(remote); } catch { /* la sesión se olvida igual en este dispositivo */ }
+    const keep = el.dataset.keep === '1';
+    remote = { ...loadRemote({ getItem: () => null }) };
+    saveRemote(remote);
+    ui.acct = null;
+    closeSheet();
+    if (!keep) { clear(); state = emptyState(); ui.onb.step = 0; }
+    render();
+    toast(keep ? 'Sesión cerrada. Tus datos siguen en este dispositivo.' : 'Sesión cerrada y datos borrados de este dispositivo.');
+  },
+};
+
+const accountForms = {
+  'auth-email': async (f) => {
+    const email = f.elements.email.value.trim();
+    if (ui.auth.config?.turnstile && !ui.auth.ts) { ui.auth.error = 'Espera a que termine la comprobación anti-robots.'; renderSheet(); mountTurnstile(); return; }
+    ui.auth = { ...ui.auth, email, busy: true, error: '' }; renderSheet();
+    try {
+      await startEmail(serverUrl(), { email, back: appBack(), turnstile: ui.auth.ts });
+      ui.auth = { ...ui.auth, step: 'codigo', sentAt: Date.now(), busy: false };
+      renderSheet();
+      setTimeout(() => { if (ui.sheet?.type === 'entrar' && ui.auth.step === 'codigo') renderSheet(); }, 61e3);
+    } catch (err) {
+      ui.auth = { ...ui.auth, busy: false, error: err.message, ts: '' }; renderSheet(); mountTurnstile();
+    }
+  },
+  'auth-code': async (f) => {
+    const code = f.elements.code.value.replace(/\D/g, '');
+    if (code.length !== 6) { ui.auth.error = 'Escribe las 6 cifras.'; renderSheet(); return; }
+    ui.auth = { ...ui.auth, busy: true, error: '' }; renderSheet();
+    const server = serverUrl();
+    try { await afterLogin(await verifyEmail(server, { email: ui.auth.email, code, device: deviceLabel() }), server); ui.auth.busy = false; } catch (err) {
+      ui.auth = { ...ui.auth, busy: false, error: err.message }; renderSheet();
+      document.getElementById('auth-code')?.focus();
+    }
+  },
+  'acct-name': async (f) => {
+    try { const r = await renameMe(remote, f.elements.name.value); remote = { ...remote, user: r.user }; saveRemote(remote); toast('Nombre guardado.'); renderSheet(); render(); } catch (err) { toast(err.message); }
+  },
+  'acct-key': async (f) => {
+    try { ui.newKey = await newKey(remote, f.elements.name.value.trim() || deviceLabel()); refreshAccount(); } catch (err) { toast(err.message); }
+  },
+  'acct-delete': async (f) => {
+    try {
+      await deleteAccount(remote, f.elements.confirm.value);
+      remote = { ...loadRemote({ getItem: () => null }) };
+      saveRemote(remote);
+      closeSheet(); render();
+      toast('Cuenta borrada. Este dispositivo conserva sus datos.');
+    } catch (err) { toast(err.message); }
+  },
+};
 
 // ——— Panel ———
 // Tarjetas con lo que pasa fuera de la app; al pulsar una se abre su dashboard (#panel/<id>).
@@ -3430,6 +3828,7 @@ function download(name, text, type) {
 }
 
 const actions = {
+  ...accountActions,
   'hoy-day': (el) => { ui.hoyDay = el.dataset.day; render(); window.scrollTo(0, 0); },
   'hoy-mode': (el) => setHoyMode(el.dataset.mode),
   'hoy-sec': (el) => {
@@ -3672,6 +4071,7 @@ const actions = {
 };
 
 const forms = {
+  ...accountForms,
   ...panelForms,
   remote: (f) => {
     const url = cleanUrl(f.elements.url.value);
@@ -4068,4 +4468,5 @@ if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.
 
 render();
 reminders.schedule(state.settings, () => dayStats(state, today, today));
+handleAuthReturn();
 setTimeout(() => { syncBridge(); runRemoteSync(); maybeGithub(); }, 1500);

@@ -6,17 +6,17 @@ Un Cloudflare Worker con base de datos D1, el plan gratuito basta. Hace tres cos
 2. **Sincronización con la app**: la app sube una foto de tus datos y recoge lo que han apuntado los agentes. Se configura en Ajustes → Servidor de Entropía.
 3. **Sesiones y mensajes**: un hook en Claude Code y en Codex avisa de cada sesión (proyecto, rama, turnos, tokens y última respuesta). Al empezar una sesión de Claude Code, el hook le pasa los mensajes que le hayas dejado desde la app.
 
-Los datos se guardan en tu cuenta de Cloudflare. Todo va protegido con un token que solo conoces tú.
+Los datos se guardan en tu cuenta de Cloudflare. Cada persona entra con su cuenta (Google, GitHub o un código por correo) y solo ve lo suyo. El token único de antes (`ENTROPIA_TOKEN`) sigue funcionando y lleva a los datos de `OWNER_EMAIL`.
 
 ## Desplegarlo desde GitHub (sin ordenador)
 
-El workflow `.github/workflows/servidor.yml` lo despliega solo cada vez que cambian `server/`, `js/` o `mcp/` en main (y a mano, desde Actions → Servidor → Run workflow). La primera vez crea la base de datos. Necesita tres secretos en el repositorio (Settings → Secrets and variables → Actions):
+El workflow `.github/workflows/servidor.yml` lo despliega solo cada vez que cambian `server/`, `js/` o `mcp/` en main (y a mano, desde Actions → Servidor → Run workflow). La primera vez crea la base de datos. Necesita dos secretos en el repositorio (el tercero es opcional) (Settings → Secrets and variables → Actions):
 
 | Secreto | De dónde sale |
 | --- | --- |
 | `CLOUDFLARE_API_TOKEN` | Cloudflare → My Profile → API Tokens → Create Token → Custom token, con permisos Account · Workers Scripts · Edit y Account · D1 · Edit |
 | `CLOUDFLARE_ACCOUNT_ID` | Cloudflare → Workers & Pages: aparece como Account ID en la columna derecha |
-| `ENTROPIA_TOKEN` | Una contraseña larga inventada por ti (24 caracteres o más). Es la que pondrás en la app y en los agentes |
+| `ENTROPIA_TOKEN` | Opcional. El token único de antes (24 caracteres o más). Con cuentas, mejor crea una clave por agente en la app |
 
 Antes del primer despliegue, entra una vez en Workers & Pages para que Cloudflare te asigne tu subdominio `<tu-cuenta>.workers.dev`. La dirección final aparece en el resumen de la ejecución del workflow.
 
@@ -93,11 +93,11 @@ npx wrangler d1 execute entropia --local --file schema.sql
 npx wrangler dev                                # http://localhost:8787
 ```
 
-La app servida con `npm start` (http://localhost:5173) puede conectarse a `http://localhost:8787` con el token `token-local`.
+La app servida con `npm start` (http://localhost:5173) puede conectarse a `http://localhost:8787` con el token `token-local`. Para probar las cuentas sin correo real, añade `RESEND_API_KEY` y `EMAIL_FROM=onboarding@resend.dev` a `.dev.vars` y entra con el correo de tu cuenta de Resend.
 
 ## API
 
-Todas las rutas, salvo `GET /`, piden `Authorization: Bearer <token>` (o `?key=`).
+Las rutas `/api` y `/mcp` piden `Authorization: Bearer <token>` (o `?key=`): la sesión de la app (`es_…`), una clave de agente (`ek_…`) o el token antiguo.
 
 | Ruta | Para qué |
 | --- | --- |
@@ -107,3 +107,73 @@ Todas las rutas, salvo `GET /`, piden `Authorization: Bearer <token>` (o `?key=`
 | `POST /api/eventos` | Evento de sesión desde un hook; devuelve los mensajes pendientes del proyecto |
 | `GET /api/sesiones` | Sesiones recientes |
 | `GET/POST /api/mensajes` · `DELETE /api/mensajes/:id` | Mensajes para la próxima sesión |
+| `GET /auth/config` | Métodos de entrada configurados |
+| `POST /auth/email/start` · `POST /auth/email/verify` | Pedir el código y entrar con él |
+| `POST /auth/ticket` | Canjear el enlace del correo o la vuelta de Google/GitHub |
+| `POST /auth/oauth/:google\|github/start` · `GET …/callback` | Entrar o vincular con Google o GitHub |
+| `GET/PATCH/DELETE /auth/me` · `POST /auth/logout` | La cuenta: ver, cambiar el nombre, borrarla, cerrar sesión |
+| `DELETE /auth/sessions/:id` · `DELETE /auth/accounts/:proveedor` | Cerrar otro dispositivo, desvincular un método |
+| `POST /auth/keys` · `DELETE /auth/keys/:id` | Claves para agentes |
+
+
+## Cuentas de usuario
+
+Cualquiera puede darse de alta desde la app con Google, GitHub o un código de 6 cifras que le llega por correo. No hay contraseñas. Cada método se activa solo cuando tiene sus secretos; la app enseña únicamente los que funcionan. Todo se configura con secretos del repositorio (Settings → Secrets and variables → Actions) y el workflow los pasa al Worker en el siguiente despliegue.
+
+### 1. Tú heredas los datos de ahora
+
+| Secreto | Valor |
+| --- | --- |
+| `OWNER_EMAIL` | Tu correo. La primera vez que entres con él, la cuenta se queda con todo lo que el servidor ya tenía con el token único. Ponlo **antes** de entrar por primera vez |
+
+### 2. Dirección del servidor en la app
+
+En el repositorio: Settings → Secrets and variables → Actions → pestaña **Variables** → `ENTROPIA_SERVER_URL` = la dirección del Worker (por ejemplo `https://entropia-servidor.<tu-cuenta>.workers.dev`). La app publicada la usa para el botón «Entrar o crear cuenta». Sin ella, la app usa el servidor que hayas conectado a mano en Ajustes.
+
+### 3. Código por correo (Resend)
+
+1. Crea una cuenta gratuita en [Resend](https://resend.com) (3.000 correos al mes, 100 al día).
+2. Para enviar a cualquiera necesitas un dominio tuyo: Resend → Domains → Add domain, y copia los registros DNS que te da en tu proveedor del dominio. Sin dominio, Resend solo deja enviar a tu propio correo con el remitente `onboarding@resend.dev`, útil para probar.
+3. Resend → API Keys → Create API key (permiso «Sending access»).
+
+| Secreto | Valor |
+| --- | --- |
+| `RESEND_API_KEY` | La clave `re_…` |
+| `EMAIL_FROM` | El remitente, por ejemplo `Entropía <hola@tudominio.com>` (o `Entropía <onboarding@resend.dev>` para probar) |
+
+### 4. Google
+
+1. [Google Cloud Console](https://console.cloud.google.com/) → crea un proyecto → APIs y servicios → Pantalla de consentimiento de OAuth: tipo Externo, nombre «Entropía», tu correo de soporte; permisos solo `openid`, `email` y `profile`. Publica la app (no hace falta verificación para estos permisos).
+2. Credenciales → Crear credenciales → ID de cliente de OAuth → Aplicación web. En «URI de redireccionamiento autorizados» pon `https://<tu-servidor>/auth/oauth/google/callback`.
+
+| Secreto | Valor |
+| --- | --- |
+| `GOOGLE_CLIENT_ID` | El ID de cliente |
+| `GOOGLE_CLIENT_SECRET` | El secreto del cliente |
+
+### 5. GitHub
+
+GitHub → Settings → Developer settings → OAuth Apps → New OAuth App. «Homepage URL»: la dirección de la app. «Authorization callback URL»: `https://<tu-servidor>/auth/oauth/github/callback`. Genera un client secret.
+
+| Secreto | Valor |
+| --- | --- |
+| `GH_OAUTH_CLIENT_ID` | El Client ID (GitHub no deja secretos que empiecen por `GITHUB_`; el workflow lo pasa al Worker como `GITHUB_CLIENT_ID`) |
+| `GH_OAUTH_CLIENT_SECRET` | El client secret |
+
+### 6. Opcional
+
+| Secreto | Para qué |
+| --- | --- |
+| `TURNSTILE_SITE_KEY` y `TURNSTILE_SECRET` | Freno a bots en el formulario del correo, con [Cloudflare Turnstile](https://dash.cloudflare.com/?to=/:account/turnstile) (gratis). Añade el dominio de la app al crear el widget |
+| `APP_URL` | Dirección de la app para el enlace del correo, si no es `https://carl0xfabcol.github.io/entropia/` |
+
+Si la app se publica en otro sitio, añade su origen a `ALLOWED_ORIGINS` en `wrangler.toml`: solo se vuelve a esas direcciones después de entrar.
+
+### Cómo funciona
+
+- **Código por correo**: 6 cifras, válido 10 minutos, 5 intentos, un minuto entre envíos, como mucho 5 correos por hora y dirección y 20 por hora y conexión. El correo lleva además un botón que entra directamente (enlace de un solo uso).
+- **Una persona, una cuenta**: si entras con Google o GitHub y el correo verificado ya tiene cuenta, es la misma. Desde la hoja Cuenta se vinculan y desvinculan métodos.
+- **Sesiones**: duran 60 días y se renuevan al usarlas. La hoja Cuenta lista los dispositivos y deja cerrar cualquiera.
+- **Claves para agentes**: en la hoja Cuenta, una por herramienta (`ek_…`). Sirven para `/mcp` y los hooks igual que el token antiguo, pero solo con los datos de esa cuenta, y se revocan cuando quieras.
+- **Borrar la cuenta** quita del servidor todo lo de esa persona.
+- La sesión de la app va en el dispositivo (cabecera `Authorization`). Cuando la app y el servidor compartan dominio propio se puede pasar a una cookie `HttpOnly`.
