@@ -8,6 +8,7 @@
 import { handle } from '../../mcp/server.js';
 import { readStateFile } from '../../js/bridge.js';
 import { parseRepo } from '../../js/github.js';
+import { authRoutes, whoIs } from './auth.js';
 
 export const TOOLS = ['claude-code', 'codex'];
 const TOOL_NAMES = { 'claude-code': 'Claude Code', codex: 'Codex' };
@@ -16,13 +17,14 @@ const num = (v) => (Number.isFinite(Number(v)) && Number(v) >= 0 ? Math.round(Nu
 
 const DEFAULT_ORIGINS = ['https://carl0xfabcol.github.io', 'http://localhost:5173', 'http://127.0.0.1:5173'];
 
+const allowedOrigins = (env) => (env.ALLOWED_ORIGINS ? env.ALLOWED_ORIGINS.split(',').map((s) => s.trim()) : DEFAULT_ORIGINS);
+
 function cors(req, env) {
   const origin = req.headers.get('Origin');
-  const allowed = env.ALLOWED_ORIGINS ? env.ALLOWED_ORIGINS.split(',').map((s) => s.trim()) : DEFAULT_ORIGINS;
-  if (!origin || !allowed.includes(origin)) return {};
+  if (!origin || !allowedOrigins(env).includes(origin)) return {};
   return {
     'Access-Control-Allow-Origin': origin,
-    'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
+    'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
     'Access-Control-Allow-Headers': 'Authorization, Content-Type, Mcp-Protocol-Version, Mcp-Session-Id',
     'Access-Control-Max-Age': '86400',
     Vary: 'Origin',
@@ -30,20 +32,6 @@ function cors(req, env) {
 }
 
 const json = (body, status = 200, headers = {}) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json; charset=utf-8', ...headers } });
-
-function sameSecret(a, b) {
-  if (typeof a !== 'string' || typeof b !== 'string' || !a || a.length !== b.length) return false;
-  let diff = 0;
-  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
-  return diff === 0;
-}
-
-/** Token en la cabecera Authorization o, para clientes que solo aceptan una URL, en ?key=. */
-function authorized(req, url, env) {
-  const h = req.headers.get('Authorization') || '';
-  const token = h.startsWith('Bearer ') ? h.slice(7).trim() : url.searchParams.get('key');
-  return sameSecret(token, env.ENTROPIA_TOKEN);
-}
 
 /** Proyecto de una sesión: por repositorio y, si no, por el nombre de la carpeta. */
 export function projectFor(state, { repo, cwd }) {
@@ -137,17 +125,22 @@ async function mcp(req, store, env) {
 }
 
 /** Punto de entrada: Request → Response. */
-export async function handleRequest(req, env, store) {
+export async function handleRequest(req, env, rootStore) {
+  let store = rootStore;
   const url = new URL(req.url);
   const path = url.pathname.replace(/\/+$/, '') || '/';
   const ch = cors(req, env);
   const send = (body, status = 200) => json(body, status, ch);
   if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: ch });
   if (path === '/' && req.method === 'GET') return send({ app: 'entropia-servidor', ok: true });
-  if (!env.ENTROPIA_TOKEN) return send({ error: 'Falta configurar ENTROPIA_TOKEN en el servidor.' }, 500);
-  if (!authorized(req, url, env)) return json({ error: 'No autorizado' }, 401, { ...ch, 'WWW-Authenticate': 'Bearer' });
 
   try {
+    const auth = await authRoutes(req, url, env, store, { send, allowedOrigins: allowedOrigins(env) });
+    if (auth) return auth;
+    const who = await whoIs(req, url, env, store);
+    if (!who) return json({ error: 'No autorizado' }, 401, { ...ch, 'WWW-Authenticate': 'Bearer' });
+    // Cada persona ve solo lo suyo: el resto del código usa el almacén ya filtrado por usuario.
+    store = store.forUser(who.uid);
     if (path === '/mcp') {
       if (req.method === 'POST') { const r = await mcp(req, store, env); for (const [k, v] of Object.entries(ch)) r.headers.set(k, v); return r; }
       return new Response(null, { status: 405, headers: { ...ch, Allow: 'POST' } });
