@@ -64,6 +64,8 @@ js/vault.js             guardar notas en una carpeta (vault de Obsidian) y carpe
 js/bridge.js            puente con agentes externos: herramientas MCP, bandeja y foto de datos
 js/github.js            conector con GitHub: commits y PR fusionados como logros
 mcp/server.js           servidor MCP por stdio (Node, sin dependencias)
+js/remote.js            cliente del servidor remoto: sincronizar, sesiones y mensajes
+server/                 servidor remoto (Cloudflare Worker + D1) y hook para Claude Code y Codex
 js/dates.js             fechas locales 'YYYY-MM-DD', semana de lunes a domingo
 js/reminders.js         avisos del navegador
 tests/                  pruebas con node:test
@@ -107,6 +109,10 @@ En clientes con archivo de configuración (Claude Desktop, Cursor…):
 | `pendientes` | Lo que está en la bandeja esperando a la app |
 
 Los agentes ven la foto con los cambios pendientes ya aplicados. Nada se borra desde fuera.
+
+### Servidor remoto
+
+Para no depender del portátil ni de la carpeta, `server/` trae un servidor propio en Cloudflare (gratis a esta escala). Ofrece MCP por HTTP para Claude Code, Codex, claude.ai o ChatGPT, sincroniza la app y recibe los avisos de las sesiones de Claude Code y Codex mediante un hook. Desde la app puedes dejarle a Claude un mensaje para la próxima sesión de un proyecto. Pasos y API en [server/README.md](server/README.md).
 
 ## GitHub
 

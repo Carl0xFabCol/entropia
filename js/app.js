@@ -18,6 +18,7 @@ import { dayMarkdown, weekMarkdown, weekId } from './export-md.js';
 import { vaultSupported, writeToVault, bridgeFolder, readText, writeText } from './vault.js';
 import { STATE_FILE, INBOX_FILE, parseInbox, inboxText, stateFileText, applyOps, describeOp } from './bridge.js';
 import { loadGithub, saveGithub, syncGithub, githubProjects, parseRepo } from './github.js';
+import { loadRemote, saveRemote, remoteOn, cleanUrl, syncRemote, sendMessage, deleteMessage, TOOL_NAMES, lastSessionByProject, sessionMinutes } from './remote.js';
 import { icons } from './icons.js';
 import * as reminders from './reminders.js';
 import { makeBackup, backupFileName, readBackup, summarize, isEmpty } from './backup.js';
@@ -50,6 +51,7 @@ const ui = {
   aiUnread: false,
   bridgeBusy: false,
   bridgeAsk: false,
+  remoteBusy: false,
   ghBusy: false,
   aiAbort: null,
   aiKeyEdit: null,
@@ -643,6 +645,7 @@ function projectBlock(p, sortItems) {
         <span class="small ${act.stale ? 'stale' : 'muted'}">${act.text}</span>
       </div>
       ${links ? `<div class="tags">${links}</div>` : ''}
+      ${lastSessionLine(p)}
       ${ms.length ? `<div class="ms-list">${ms.map(milestoneRow).join('')}</div>` : ''}
       ${items.length ? `<div>${items.map(itemRow).join('')}</div>` : ''}
       <div class="row-gap">
@@ -703,6 +706,7 @@ function viewProyectos() {
         <h1>Proyectos</h1>
       </div>
       <div class="head-actions">
+        ${remoteOn(remote) ? `<button type="button" class="icon-btn" data-act="open-sessions" aria-label="Sesiones de Claude Code y Codex">${icons.history}</button>` : ''}
         <a class="btn sm" href="#semana">Semana</a>
         <button type="button" class="icon-btn" data-act="new-goal" aria-label="Nuevo objetivo">${icons.plus}</button>
       </div>
@@ -1395,6 +1399,7 @@ function sheetSettings() {
   ${breakSection()}
   ${aiSection()}
   ${githubSection()}
+  ${remoteSection()}
   ${bridgeSection()}
   <div class="stack" style="margin-top:24px">
     <h3 class="section-title">Tus datos</h3>
@@ -1498,7 +1503,7 @@ function sheetRestore(sh) {
 function renderSheet() {
   const s = ui.sheet;
   if (!s) { sheetRoot.innerHTML = ''; return; }
-  const body = { item: sheetItem, goal: sheetGoal, project: sheetProject, milestone: sheetMilestone, win: sheetWin, money: sheetMoney, asset: sheetAsset, cats: sheetCats, qty: sheetQty, settings: sheetSettings, modes: sheetModes, restore: sheetRestore, 'ai-models': sheetModels, 'ai-prov': sheetProviders, 'ai-history': sheetHistory, 'ai-memory': sheetMemory }[s.type](s);
+  const body = { item: sheetItem, goal: sheetGoal, project: sheetProject, milestone: sheetMilestone, win: sheetWin, money: sheetMoney, asset: sheetAsset, cats: sheetCats, qty: sheetQty, settings: sheetSettings, modes: sheetModes, restore: sheetRestore, 'ai-models': sheetModels, 'ai-prov': sheetProviders, 'ai-history': sheetHistory, 'ai-memory': sheetMemory, sessions: sheetSessions }[s.type](s);
   const wasOpen = !!sheetRoot.firstElementChild;
   // Al repintar una hoja abierta se conserva dónde estaba el scroll.
   const prev = wasOpen && sheetRoot.querySelector('.sheet');
@@ -2466,6 +2471,15 @@ const aiActions = {
     if (on) syncBridge({ ask: true, quiet: false });
   },
   'mcp-sync': () => syncBridge({ ask: true, quiet: false }),
+  'remote-sync': () => runRemoteSync({ quiet: false }),
+  'remote-forget': () => { remote = { ...loadRemote({ getItem: () => null }) }; saveRemote(remote); renderSheet(); render(); },
+  'open-sessions': () => { openSheet({ type: 'sessions' }); runRemoteSync(); },
+  'msg-delete': async (el) => {
+    try { await deleteMessage(remote, el.dataset.id); } catch (err) { toast(err.message); return; }
+    remote = { ...remote, messages: remote.messages.filter((m) => m.id !== el.dataset.id) };
+    saveRemote(remote);
+    renderSheet();
+  },
   'mcp-choose': () => syncBridge({ ask: true, choose: true, quiet: false }),
   'gh-sync': () => runGithubSync({ quiet: false }),
   'gh-token-clear': () => { gh = { ...gh, token: '', login: '' }; saveGithub(gh); renderSheet(); },
@@ -2635,9 +2649,9 @@ function saveBridgeMemo(m) {
 
 let bridgeTimer = null;
 function bridgeSoon() {
-  if (!state.settings.mcp) return;
+  if (!state.settings.mcp && !remoteOn(remote)) return;
   clearTimeout(bridgeTimer);
-  bridgeTimer = setTimeout(() => syncBridge(), 2500);
+  bridgeTimer = setTimeout(() => { syncBridge(); runRemoteSync(); }, 2500);
 }
 
 async function syncBridge({ ask = false, choose = false, quiet = true } = {}) {
@@ -2775,6 +2789,123 @@ function githubSection() {
     <p class="hint">Sin token solo ve repositorios públicos y cuenta los commits de todos. Para privados, crea un token «fine-grained» de solo lectura (Contents y Pull requests). Se guarda solo en este dispositivo y no va en la copia.</p>
     ${gh.at ? `<p class="hint">Última vez: ${timeAgo(gh.at)}${gh.error ? ` · ${esc(gh.error)}` : ''}.</p>` : ''}
     <button type="button" class="btn block" data-act="gh-sync" ${ui.ghBusy || !list.length ? 'disabled' : ''}>${ui.ghBusy ? 'Trayendo…' : 'Traer actividad ahora'}</button>
+  </div>`;
+}
+
+// ——— Servidor de Entropía (remoto) ———
+let remote = loadRemote();
+
+async function runRemoteSync({ quiet = true } = {}) {
+  if (!remoteOn(remote) || !state.settings.onboarded || ui.remoteBusy) return;
+  if (!navigator.onLine) { if (!quiet) toast('Sin conexión.'); return; }
+  ui.remoteBusy = true;
+  if (ui.sheet?.type === 'settings') renderSheet();
+  let note = null;
+  try {
+    const r = await syncRemote(state, remote);
+    remote = r.remote;
+    saveRemote(remote);
+    if (r.state !== state) { state = r.state; winCache = new Map(); save(state); }
+    if (r.applied.length) note = `${r.applied.length} ${r.applied.length === 1 ? 'cambio' : 'cambios'} de agentes externos aplicados.`;
+    if (r.failed.length) note = `${note ? `${note} ` : ''}${r.failed.length} no se pudieron aplicar.`;
+    if (!note && !quiet) note = 'Sincronizado con el servidor.';
+  } catch (err) {
+    remote = { ...remote, error: err.message };
+    saveRemote(remote);
+    if (!quiet) note = err.message;
+  } finally {
+    ui.remoteBusy = false;
+    const typing = document.activeElement?.matches?.('textarea, input');
+    if (!typing && route() !== 'ia') render();
+    if (ui.sheet && ['settings', 'sessions'].includes(ui.sheet.type) && !typing) renderSheet();
+    if (note) toast(note);
+  }
+}
+
+function relTime(iso) {
+  const ms = Date.now() - Date.parse(iso);
+  if (!Number.isFinite(ms)) return '';
+  const min = Math.round(ms / 60000);
+  if (min < 1) return 'ahora';
+  if (min < 60) return `hace ${min} min`;
+  const h = Math.round(min / 60);
+  if (h < 24) return `hace ${h} h`;
+  return timeAgo(iso);
+}
+
+function lastSessionLine(p) {
+  if (!remoteOn(remote)) return '';
+  const s = lastSessionByProject(remote.sessions)[p.id];
+  if (!s) return '';
+  return `<button type="button" class="small muted session-line" data-act="open-sessions">${s.ended ? 'Última sesión' : 'Sesión abierta'}: ${esc(TOOL_NAMES[s.tool] || s.tool)} · ${esc(relTime(s.updated))}</button>`;
+}
+
+function sessionCard(s) {
+  const mins = sessionMinutes(s);
+  const where = s.projectName || s.repo || (s.cwd ? s.cwd.split(/[\\/]/).pop() : 'Sin proyecto');
+  const meta = [relTime(s.updated), mins ? `${mins} min` : null, s.turns ? `${s.turns} ${s.turns === 1 ? 'turno' : 'turnos'}` : null,
+    s.branch ? `rama ${s.branch}` : null, s.ended ? null : 'abierta'].filter(Boolean).join(' · ');
+  return `
+    <article class="session">
+      <div class="row-between"><strong>${esc(TOOL_NAMES[s.tool] || s.tool)} · ${esc(where)}</strong></div>
+      <div class="small muted">${esc(meta)}</div>
+      ${s.title ? `<div class="s-title">«${esc(s.title)}»</div>` : ''}
+      ${s.last ? `<div class="s-last">${esc(s.last.length > 240 ? `${s.last.slice(0, 239)}…` : s.last)}</div>` : ''}
+    </article>`;
+}
+
+function sheetSessions() {
+  const msgs = remote.messages.slice(0, 10).map((m) => `
+    <div class="key-row">
+      <div class="body"><div class="name">${esc(m.text)}</div>
+        <div class="meta">${esc(projectById(m.projectId)?.name || 'Cualquier proyecto')} · ${m.delivered ? `entregado ${esc(relTime(m.delivered))}` : 'esperando a la próxima sesión'}</div></div>
+      ${m.delivered ? '' : `<button type="button" class="icon-btn sm" data-act="msg-delete" data-id="${esc(m.id)}" aria-label="Borrar mensaje">${icons.trash}</button>`}
+    </div>`).join('');
+  return `
+  <h2 id="sheet-title">Sesiones</h2>
+  <p class="hint">${ui.remoteBusy ? 'Actualizando…' : remote.at ? `Actualizado ${esc(relTime(remote.at))}.` : ''}${remote.error ? ` ${esc(remote.error)}` : ''}</p>
+  <div class="stack">${remote.sessions.length ? remote.sessions.slice(0, 20).map(sessionCard).join('') : '<p class="hint">Aún no ha llegado ninguna sesión. Instala el hook en Claude Code o Codex (Ajustes → Servidor de Entropía).</p>'}</div>
+  <div class="stack" style="margin-top:24px">
+    <h3 class="section-title">Mensaje para la próxima sesión</h3>
+    <p class="hint">Claude Code lo recibe al empezar la próxima sesión de ese proyecto (o con el siguiente mensaje que le escribas).</p>
+    <form data-form="session-msg" class="stack">
+      ${projectSelect('msg-project', '', 'Cualquier proyecto')}
+      <textarea name="text" class="input" rows="3" maxlength="4000" placeholder="Por ejemplo: antes de seguir, revisa los tests del servidor" aria-label="Mensaje"></textarea>
+      <button type="submit" class="btn primary block">Dejar mensaje</button>
+    </form>
+    ${msgs ? `<div>${msgs}</div>` : ''}
+  </div>`;
+}
+
+function remoteSection() {
+  const on = remoteOn(remote);
+  const status = ui.remoteBusy ? 'Sincronizando…'
+    : remote.error ? `Último intento con error: ${remote.error}`
+      : remote.at ? `Sincronizado ${relTime(remote.at)}.` : on ? 'Aún sin sincronizar.' : '';
+  const base = remote.url || 'https://TU-SERVIDOR.workers.dev';
+  const mcpCmd = `claude mcp add --transport http entropia ${base}/mcp --header "Authorization: Bearer TU_TOKEN"`;
+  const form = `
+    <form data-form="remote" class="stack">
+      <input name="url" type="url" class="input" placeholder="https://entropia-servidor.….workers.dev" value="${esc(remote.url)}" aria-label="Dirección del servidor" autocomplete="off">
+      <input name="token" type="password" class="input" placeholder="Token del servidor" value="${esc(remote.token)}" aria-label="Token del servidor" autocomplete="off">
+      <button type="submit" class="btn ${on ? '' : 'primary'} block">${on ? 'Guardar cambios' : 'Conectar'}</button>
+    </form>`;
+  return `
+  <div class="stack" style="margin-top:24px">
+    <h3 class="section-title">Servidor de Entropía</h3>
+    <p class="hint">Tu propio servidor en internet (Cloudflare). Los agentes (Claude, Codex, ChatGPT) leen tus proyectos y apuntan logros sin que el portátil esté encendido, y ves aquí sus sesiones. Una copia de todos tus datos (también Finanzas) se guarda en ese servidor, protegida con tu token.</p>
+    ${status ? `<p class="hint">${esc(status)}</p>` : ''}
+    ${form}
+    ${on ? `<div class="row">
+      <button type="button" class="btn" data-act="remote-sync" ${ui.remoteBusy ? 'disabled' : ''}>Sincronizar ahora</button>
+      <button type="button" class="btn ghost" data-act="remote-forget">Desconectar</button>
+    </div>` : ''}
+    <details class="usage"><summary>Cómo conectar Claude Code, Codex y otros</summary>
+      <p class="hint">Agente (MCP por HTTP). En Claude Code:</p>
+      <pre class="code">${esc(mcpCmd)}</pre>
+      <p class="hint">En clientes que solo aceptan una dirección: <span class="mono">${esc(base)}/mcp?key=TU_TOKEN</span></p>
+      <p class="hint">Sesiones y mensajes: el hook <span class="mono">server/hooks/entropia-hook.mjs</span> del repositorio. Los pasos están en server/README.md.</p>
+    </details>
   </div>`;
 }
 
@@ -3083,6 +3214,31 @@ const actions = {
 };
 
 const forms = {
+  remote: (f) => {
+    const url = cleanUrl(f.elements.url.value);
+    const token = f.elements.token.value.trim();
+    if (!url) { toast('La dirección debe empezar por https://'); return; }
+    if (!token) { toast('Falta el token.'); return; }
+    remote = { ...remote, url, token, error: null, seen: [] };
+    saveRemote(remote);
+    runRemoteSync({ quiet: false });
+  },
+  'session-msg': async (f) => {
+    const texto = f.elements.text.value.trim();
+    if (!texto) return;
+    const btn = f.querySelector('button[type=submit]');
+    if (btn) btn.disabled = true;
+    try {
+      const r = await sendMessage(remote, f.elements.project.value || null, texto);
+      remote = { ...remote, messages: [r.mensaje, ...remote.messages] };
+      saveRemote(remote);
+      toast('Mensaje guardado: lo recibirá la próxima sesión.');
+      renderSheet();
+    } catch (err) {
+      toast(err.message);
+      if (btn) btn.disabled = false;
+    }
+  },
   'gh-token': (f) => {
     const t = f.elements.token.value.trim();
     if (!t) return;
@@ -3442,7 +3598,7 @@ function tick() {
   }
 }
 setInterval(tick, 30e3);
-document.addEventListener('visibilitychange', () => { if (!document.hidden) { tick(); syncBridge(); maybeGithub(); } });
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { tick(); syncBridge(); runRemoteSync(); maybeGithub(); } });
 
 if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
   navigator.serviceWorker.register('sw.js').catch(() => { /* sin modo offline */ });
@@ -3450,4 +3606,4 @@ if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.
 
 render();
 reminders.schedule(state.settings, () => dayStats(state, today, today));
-setTimeout(() => { syncBridge(); maybeGithub(); }, 1500);
+setTimeout(() => { syncBridge(); runRemoteSync(); maybeGithub(); }, 1500);

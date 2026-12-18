@@ -84,28 +84,28 @@ function tempBridge() {
   return { vault, dir };
 }
 
-test('servidor: initialize, tools/list y tools/call escriben en la bandeja', () => {
+test('servidor: initialize, tools/list y tools/call escriben en la bandeja', async () => {
   const { vault, dir } = tempBridge();
   assert.equal(bridgeDir(['--dir', vault], {}), dir);
   const store = fileStore(dir);
-  const init = handle({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 't', version: '1' } } }, store);
+  const init = await handle({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 't', version: '1' } } }, store);
   assert.equal(init.result.protocolVersion, '2025-06-18');
-  assert.equal(handle({ jsonrpc: '2.0', method: 'notifications/initialized' }, store), null);
-  const tools = handle({ jsonrpc: '2.0', id: 2, method: 'tools/list' }, store).result.tools;
+  assert.equal(await handle({ jsonrpc: '2.0', method: 'notifications/initialized' }, store), null);
+  const tools = (await handle({ jsonrpc: '2.0', id: 2, method: 'tools/list' }, store)).result.tools;
   assert.ok(tools.find((t) => t.name === 'registrar_logro' && !t.annotations.readOnlyHint));
   assert.ok(tools.find((t) => t.name === 'resumen' && t.annotations.readOnlyHint));
-  const call = handle({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'registrar_logro', arguments: { texto: 'PR #16', proyecto: 'Entropía' } } }, store, { today: () => today });
+  const call = await handle({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'registrar_logro', arguments: { texto: 'PR #16', proyecto: 'Entropía' } } }, store, { today: () => today });
   assert.equal(call.result.isError, undefined);
   const inbox = JSON.parse(readFileSync(join(dir, 'bandeja.json'), 'utf8'));
   assert.equal(inbox.ops.length, 1);
-  const bad = handle({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'crear_hito', arguments: {} } }, store);
+  const bad = await handle({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'crear_hito', arguments: {} } }, store);
   assert.equal(bad.result.isError, true);
-  assert.equal(handle({ jsonrpc: '2.0', id: 5, method: 'otra/cosa' }, store).error.code, -32601);
+  assert.equal((await handle({ jsonrpc: '2.0', id: 5, method: 'otra/cosa' }, store)).error.code, -32601);
 });
 
-test('servidor: sin estado.json lo explica', () => {
+test('servidor: sin estado.json lo explica', async () => {
   const vault = mkdtempSync(join(tmpdir(), 'entropia-'));
-  const r = handle({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'resumen' } }, fileStore(vault));
+  const r = await handle({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'resumen' } }, fileStore(vault));
   assert.equal(r.result.isError, true);
   assert.match(r.result.content[0].text, /Agentes externos/);
 });
