@@ -788,3 +788,9 @@ body { transition: background-color 0.7s ease; }
 .msg-retry { align-self: flex-end; display: flex; align-items: center; gap: 8px; }
 pre.code { margin: 0 0 12px; padding: 10px 12px; border-radius: 10px; background: var(--bg); border: 1px solid var(--line); font-size: 12px; white-space: pre-wrap; word-break: break-all; user-select: all; }
 .win-row .name a { color: inherit; text-decoration-color: var(--line-2); }
+
+/* ——— Sesiones de agentes ——— */
+.session { border: 1px solid var(--line); border-radius: 12px; background: var(--surface); padding: 12px 14px; display: flex; flex-direction: column; gap: 4px; }
+.session .s-title { font-size: 14px; }
+.session .s-last { font-size: 13px; color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere; }
+.session-line { background: none; border: 0; padding: 0; margin: 4px 0 0; text-align: left; cursor: pointer; font-family: inherit; }

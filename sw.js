@@ -25,6 +25,7 @@ const SHELL = [
   'js/vault.js',
   'js/bridge.js',
   'js/github.js',
+  'js/remote.js',
   'fonts/inter.woff2',
   'fonts/space-grotesk.woff2',
   'icons/icon.svg',

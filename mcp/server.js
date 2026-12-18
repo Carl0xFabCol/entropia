@@ -40,21 +40,27 @@ export function fileStore(dir) {
       return readStateFile(text);
     },
     readInbox: () => parseInbox(read(INBOX_FILE)),
-    writeInbox: (inbox) => {
+    // Se vuelve a leer justo antes de escribir por si la app vació la bandeja mientras tanto.
+    addOp: (op) => {
+      const fresh = parseInbox(read(INBOX_FILE));
       const tmp = join(dir, `${INBOX_FILE}.${process.pid}.tmp`);
-      writeFileSync(tmp, inboxText(inbox));
+      writeFileSync(tmp, inboxText({ ...fresh, ops: [...fresh.ops, op] }));
       renameSync(tmp, join(dir, INBOX_FILE));
     },
   };
 }
 
-const toolList = () => BRIDGE_TOOLS.map(({ name, title, description, inputSchema, write }) => ({
+const toolList = (extra = []) => [...BRIDGE_TOOLS, ...extra].map(({ name, title, description, inputSchema, write }) => ({
   name, title, description, inputSchema,
   annotations: { readOnlyHint: !write, destructiveHint: false, idempotentHint: !write, openWorldHint: false },
 }));
 
-/** Responde a un mensaje JSON-RPC. Devuelve la respuesta o null si es una notificación. */
-export function handle(msg, store, { today = todayKey } = {}) {
+/**
+ * Responde a un mensaje JSON-RPC. Devuelve la respuesta o null si es una notificación.
+ * Lo usan el servidor local (archivos) y el remoto (Cloudflare): `store` puede ser asíncrono.
+ * `extra` añade herramientas propias del servidor: { tools: [...], run(name, args) }.
+ */
+export async function handle(msg, store, { today = todayKey, extra = null } = {}) {
   const reply = (result) => ({ jsonrpc: '2.0', id: msg.id, result });
   const fail = (code, message) => ({ jsonrpc: '2.0', id: msg.id ?? null, error: { code, message } });
   if (!msg || msg.jsonrpc !== '2.0' || typeof msg.method !== 'string') return fail(-32600, 'Petición no válida');
@@ -72,19 +78,19 @@ export function handle(msg, store, { today = todayKey } = {}) {
     case 'ping':
       return reply({});
     case 'tools/list':
-      return reply({ tools: toolList() });
+      return reply({ tools: toolList(extra?.tools) });
     case 'tools/call': {
       const { name, arguments: args = {} } = msg.params || {};
-      const st = store.readState();
+      if (extra?.tools?.some((t) => t.name === name)) {
+        const r = await extra.run(name, args);
+        return reply({ content: [{ type: 'text', text: r.error || r.text }], ...(r.error ? { isError: true } : {}) });
+      }
+      const st = await store.readState();
       if (!st.ok) return reply({ content: [{ type: 'text', text: st.error }], isError: true });
-      const inbox = store.readInbox();
+      const inbox = await store.readInbox();
       const r = runTool(name, args, { state: st.state, ops: inbox.ops, today: today(), exportedAt: st.exportedAt });
       if (r.error) return reply({ content: [{ type: 'text', text: r.error }], isError: true });
-      if (r.op) {
-        // Se vuelve a leer justo antes de escribir por si la app vació la bandeja mientras tanto.
-        const fresh = store.readInbox();
-        store.writeInbox({ ...fresh, ops: [...fresh.ops, r.op] });
-      }
+      if (r.op) await store.addOp(r.op);
       return reply({ content: [{ type: 'text', text: r.text }] });
     }
     default:
@@ -109,11 +115,8 @@ function main() {
       process.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'JSON no válido' } })}\n`);
       return;
     }
-    let out;
-    try { out = handle(msg, store); } catch (err) {
-      out = { jsonrpc: '2.0', id: msg?.id ?? null, error: { code: -32603, message: err?.message || 'Error interno' } };
-    }
-    if (out) process.stdout.write(`${JSON.stringify(out)}\n`);
+    handle(msg, store).catch((err) => ({ jsonrpc: '2.0', id: msg?.id ?? null, error: { code: -32603, message: err?.message || 'Error interno' } }))
+      .then((out) => { if (out) process.stdout.write(`${JSON.stringify(out)}\n`); });
   });
 }
 
