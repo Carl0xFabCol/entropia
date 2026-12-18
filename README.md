@@ -13,6 +13,7 @@ Tus días como casillas de color. Entropía muestra el progreso hacia tus objeti
 - **Hoy** separa las tareas en Vida y Proyectos cuando hay de los dos, y muestra «Registrado hoy». El **Mapa** se filtra por Vida, Proyectos u objetivo.
 - **Semana**: qué se movió (logros e hitos por proyecto), qué se paró, y la nota de la semana y del día en Markdown para Obsidian (descarga, o guardado directo en la carpeta del vault en Chrome y Edge de escritorio: `Entropía/Semanas/AAAA-Wnn.md` y `Entropía/Días/AAAA-MM-DD.md`).
 - **Finanzas**: ingresos, gastos y patrimonio (activos y deudas) por mes, año o total. Panel central con dos círculos por categoría, uno de flujo (ingresos fuera, gastos dentro) y otro de patrimonio, cada uno de tamaño según su valor neto. Categorías personalizables (nombre y color). Se apuntan a mano o diciéndoselo al agente («me he gastado 2,40 en un café y he cobrado 600 por la web»).
+- **Panel**: tarjetas de resumen que se abren en su dashboard. **GitHub**: tus repos con actividad reciente ordenados por commits de la semana, con el mapa de 12 semanas (sin token, los públicos de tu usuario; con token, también los privados). **Agentes**: sesiones de Claude Code y Codex que llegan al servidor de Entropía (proyecto o sesión libre, tokens, duración y la que está en curso). **Conexiones**: estado y configuración del servidor, GitHub, la carpeta del vault, la IA, las noticias y los avisos. **Noticias**: titulares de Hacker News y DEV sobre los temas que elijas. **Finanzas** se abre desde su tarjeta. Las tarjetas se ordenan y se ocultan.
 - **Bienvenida** de menos de un minuto: objetivo, de 1 a 3 hábitos con plantillas y recordatorio.
 - **Nota del día**: una línea opcional en Hoy (hoy y ayer) que se ve al tocar ese día en el mapa; los días con nota llevan un punto. Va en la copia y en el CSV.
 - **Ajustes**: tema oscuro o claro, **vacaciones** (pausan todos los hábitos entre dos fechas, desde ayer como pronto; esos días se pintan rayados y no cuentan como fallo, los eventos sí cuentan), recordatorio diario, aviso de cierre del día, copia de seguridad (guardar y restaurar, también desde la bienvenida en un dispositivo nuevo, con opción de deshacer), exportar CSV, borrar datos.
@@ -63,6 +64,7 @@ js/export-md.js         notas del día y de la semana en Markdown
 js/vault.js             guardar notas en una carpeta (vault de Obsidian) y carpeta puente
 js/bridge.js            puente con agentes externos: herramientas MCP, bandeja y foto de datos
 js/github.js            conector con GitHub: commits y PR fusionados como logros
+js/panel.js             panel: repos recientes, resumen de sesiones, noticias y configuración
 mcp/server.js           servidor MCP por stdio (Node, sin dependencias)
 js/remote.js            cliente del servidor remoto: sincronizar, sesiones y mensajes
 server/                 servidor remoto (Cloudflare Worker + D1) y hook para Claude Code y Codex

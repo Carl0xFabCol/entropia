@@ -47,7 +47,7 @@ class GithubError extends Error {
   constructor(message, status) { super(message); this.status = status; }
 }
 
-async function api(path, { token, fetchFn = globalThis.fetch }) {
+export async function githubApi(path, { token, fetchFn = globalThis.fetch }) {
   const res = await fetchFn(`${API}${path}`, {
     headers: { Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
   });
@@ -61,7 +61,7 @@ async function api(path, { token, fetchFn = globalThis.fetch }) {
 
 /** Quién es el dueño del token, para contar solo sus commits. */
 export async function whoAmI(token, fetchFn) {
-  const u = await api('/user', { token, fetchFn });
+  const u = await githubApi('/user', { token, fetchFn });
   return u?.login || '';
 }
 
@@ -71,8 +71,8 @@ export async function fetchActivity(repo, { since, token = '', login = '', fetch
   const q = new URLSearchParams({ since: sinceIso, per_page: '100' });
   if (login) q.set('author', login);
   const [commits, pulls] = await Promise.all([
-    api(`/repos/${repo}/commits?${q}`, { token, fetchFn }),
-    api(`/repos/${repo}/pulls?state=closed&sort=updated&direction=desc&per_page=50`, { token, fetchFn }),
+    githubApi(`/repos/${repo}/commits?${q}`, { token, fetchFn }),
+    githubApi(`/repos/${repo}/pulls?state=closed&sort=updated&direction=desc&per_page=50`, { token, fetchFn }),
   ]);
   return {
     commits: (Array.isArray(commits) ? commits : []).filter((c) => (c.parents || []).length < 2).map((c) => ({
