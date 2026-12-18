@@ -16,6 +16,7 @@ export function emptyState() {
     wins: [],
     money: [],
     assets: [],
+    activity: {},
     settings: { onboarded: false, reminder: null, closeReminder: null },
   };
 }
@@ -43,8 +44,49 @@ export function normalize(raw) {
       .map((m) => ({ category: 'Otros', note: '', projectId: null, via: 'manual', ...m })),
     assets: list(raw.assets, (a) => typeof a.name === 'string' && Number.isInteger(a.value) && a.value >= 0)
       .map((a) => ({ kind: 'activo', category: 'Otros', updated: null, ...a })),
+    activity: cleanActivity(raw.activity),
     settings: { ...base.settings, ...(raw.settings || {}) },
   };
+}
+
+/** Registro por fuente: { fuente: { clave: { día: número > 0 } } }. Lo que no encaja se descarta. */
+function cleanActivity(raw) {
+  const out = {};
+  if (!raw || typeof raw !== 'object') return out;
+  for (const [src, bucket] of Object.entries(raw)) {
+    if (!bucket || typeof bucket !== 'object') continue;
+    for (const [k, days] of Object.entries(bucket)) {
+      if (!days || typeof days !== 'object') continue;
+      for (const [d, n] of Object.entries(days)) {
+        if (DAY.test(d) && Number.isFinite(n) && n > 0) ((out[src] ||= {})[k] ||= {})[d] = Math.round(n);
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * Mete en el registro los números de una fuente: `data` = { clave: { día: n } }.
+ * `max` (por defecto) se queda con el mayor de lo que había y lo nuevo, para que una
+ * consulta parcial no borre historia; `set` sustituye los días que trae.
+ */
+export function recordActivity(state, source, data, mode = 'max') {
+  const cur = state.activity?.[source] || {};
+  const next = { ...cur };
+  let changed = false;
+  for (const [k, days] of Object.entries(data || {})) {
+    const row = { ...(next[k] || {}) };
+    for (const [d, n0] of Object.entries(days || {})) {
+      const n = Math.round(Number(n0) || 0);
+      if (!DAY.test(d)) continue;
+      const v = mode === 'set' ? n : Math.max(row[d] || 0, n);
+      if ((row[d] || 0) === v) continue;
+      if (v > 0) row[d] = v; else delete row[d];
+      changed = true;
+    }
+    next[k] = row;
+  }
+  return changed ? { ...state, activity: { ...(state.activity || {}), [source]: next } } : state;
 }
 
 const list = (raw, ok) => (Array.isArray(raw) ? raw.filter((x) => x && typeof x === 'object' && typeof x.id === 'string' && ok(x)) : []);
@@ -210,7 +252,9 @@ export function removeItem(state, itemId, today = todayKey()) {
   if (!item) return state;
   const hasHistory = Object.entries(state.logs).some(([k, day]) => k < today && day[itemId]);
   const pastEvent = item.kind === 'event' && item.date < today;
-  if ((item.kind === 'habit' && hasHistory) || pastEvent) {
+  // Una tarea que se cumple sola tiene historial aunque nadie la marcara.
+  const autoHistory = !!item.auto && item.kind === 'habit' && (item.start || today) < today;
+  if ((item.kind === 'habit' && (hasHistory || autoHistory)) || pastEvent) {
     const archived = item.kind === 'habit' ? { ...item, end: dayBefore(today), archived: true } : { ...item, archived: true };
     let next = upsertItem(state, archived);
     if (item.kind === 'habit') next = setLog(next, today, itemId, null);

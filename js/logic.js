@@ -1,5 +1,6 @@
 // Reglas de Entropía, sin DOM: qué toca cada día, cuánto se cumplió y de qué color se pinta.
 import { addDays, fromKey, weekday, range, shortDate } from './dates.js';
+import { parseRepo } from './github.js';
 
 /** Paletas de cinco pasos: [nada, bajo, medio, alto, perfecto]. La vista general usa siempre ámbar. */
 export const PALETTES = {
@@ -62,6 +63,72 @@ export function matchesFilter(it, filter) {
   return it.goalId === filter;
 }
 
+// ——— Registro por fuente y tareas que se cumplen solas ———
+
+/**
+ * Fuentes automáticas. `state.activity[fuente][clave][día] = número`:
+ * GitHub por repositorio («dueño/repo») con commits; Claude Code y Codex por proyecto
+ * (o '-' si la sesión no era de ningún proyecto) con sesiones.
+ */
+export const AUTO_SOURCES = {
+  github: { name: 'GitHub', unit: ['commit', 'commits'] },
+  'claude-code': { name: 'Claude Code', unit: ['sesión', 'sesiones'] },
+  codex: { name: 'Codex', unit: ['sesión', 'sesiones'] },
+};
+
+const lower = (s) => String(s || '').toLowerCase();
+
+/** Repositorios de un proyecto (o de todos si projectId es null), en minúsculas. */
+export function projectRepos(state, projectId = null) {
+  const out = new Set();
+  for (const p of state.projects || []) {
+    if (projectId && p.id !== projectId) continue;
+    const r = parseRepo(p.links?.repo);
+    if (r) out.add(lower(r));
+  }
+  return out;
+}
+
+/**
+ * Cuánto hubo de una fuente en un día. Con proyecto, solo lo de ese proyecto;
+ * sin proyecto, todo (en GitHub, todos tus repositorios importados).
+ */
+export function sourceValue(state, source, key, projectId = null) {
+  const bucket = state.activity?.[source];
+  if (!bucket) return 0;
+  let n = 0;
+  if (source === 'github') {
+    const repos = projectId ? projectRepos(state, projectId) : null;
+    for (const [repo, days] of Object.entries(bucket)) {
+      if (repos && !repos.has(lower(repo))) continue;
+      n += days?.[key] || 0;
+    }
+    return n;
+  }
+  if (projectId) return bucket[projectId]?.[key] || 0;
+  for (const days of Object.values(bucket)) n += days?.[key] || 0;
+  return n;
+}
+
+/** Valor de una tarea que se cumple sola: lo que diga su fuente ese día. */
+export function autoValue(state, item, key) {
+  return AUTO_SOURCES[item.auto] ? sourceValue(state, item.auto, key, item.projectId || null) : 0;
+}
+
+/** Registro del día de un día (y la del día con las tareas automáticas ya calculadas). */
+export function dayLog(state, key, items = state.items) {
+  const base = state.logs[key] || {};
+  let log = base;
+  for (const it of items) {
+    if (!it.auto || !AUTO_SOURCES[it.auto]) continue;
+    if (log === base) log = { ...base };
+    const v = autoValue(state, it, key);
+    if (v) log[it.id] = v;
+    else delete log[it.id];
+  }
+  return log;
+}
+
 export function itemsForDay(state, key, goalId = null) {
   const onBreak = !!breakOn(state, key);
   return state.items.filter((it) => matchesFilter(it, goalId)
@@ -103,6 +170,12 @@ export function projectLastActivity(state, projectId) {
   for (const w of state.wins || []) if (w.projectId === projectId) bump(w.date);
   for (const m of state.milestones || []) if (m.projectId === projectId) bump(m.done);
   for (const m of state.money || []) if (m.projectId === projectId && m.kind === 'ingreso') bump(m.date);
+  // El registro también cuenta: commits en sus repositorios y sesiones de agentes.
+  const repos = projectRepos(state, projectId);
+  for (const [repo, days] of Object.entries(state.activity?.github || {})) {
+    if (repos.has(lower(repo))) for (const k of Object.keys(days || {})) bump(k);
+  }
+  for (const src of ['claude-code', 'codex']) for (const k of Object.keys(state.activity?.[src]?.[projectId] || {})) bump(k);
   const ids = new Set(state.items.filter((it) => it.projectId === projectId).map((it) => it.id));
   if (ids.size) {
     for (const [k, day] of Object.entries(state.logs)) {
@@ -156,7 +229,7 @@ export function weekSummary(state, monday, today) {
  */
 export function dayStats(state, key, today, goalId = null) {
   const items = itemsForDay(state, key, goalId);
-  const log = state.logs[key] || {};
+  const log = key > today ? (state.logs[key] || {}) : dayLog(state, key, items);
   const total = items.length;
   let sum = 0;
   let complete = 0;

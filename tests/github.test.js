@@ -58,8 +58,8 @@ test('syncGithub usa la API con token y guarda cuándo sincronizó', async () =>
   const r = await syncGithub(s, { token: 't', login: '', synced: {} }, { today, now, fetchFn });
   assert.deepEqual(r.errors, []);
   assert.equal(r.gh.login, 'yo');
-  assert.equal(r.added, 1, 'sin merges ni PR de otros');
-  assert.equal(r.state.wins[0].text, '1 commit en b: «Hola»');
+  assert.equal(r.added, 0, 'los commits van al registro, no a logros; sin PR de otros');
+  assert.deepEqual(r.state.activity.github, { 'a/b': { [today]: 1 } }, 'sin contar el merge');
   assert.equal(r.gh.synced.p1, now.toISOString());
   assert.ok(calls.some(([u]) => u.includes('author=yo')));
   assert.ok(calls.every(([, a]) => a === 'Bearer t'));
