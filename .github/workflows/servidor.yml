@@ -4,7 +4,7 @@
 #   CLOUDFLARE_ACCOUNT_ID  el id de tu cuenta de Cloudflare
 # Y, si existen, pasa al Worker estos otros (ver server/README.md → Cuentas de usuario):
 #   ENTROPIA_TOKEN, OWNER_EMAIL, RESEND_API_KEY, EMAIL_FROM, GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET,
-#   GH_OAUTH_CLIENT_ID, GH_OAUTH_CLIENT_SECRET (GitHub no deja nombres que empiecen por GITHUB_), TURNSTILE_SITE_KEY, TURNSTILE_SECRET, APP_URL
+#   GH_OAUTH_CLIENT_ID, GH_OAUTH_CLIENT_SECRET (GitHub no deja nombres que empiecen por GITHUB_), GH_APP_SLUG, TURNSTILE_SITE_KEY, TURNSTILE_SECRET, APP_URL
 # Crea la base de datos la primera vez; después solo actualiza el código.
 name: Servidor
 
@@ -55,6 +55,7 @@ jobs:
           GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
           GITHUB_CLIENT_ID: ${{ secrets.GH_OAUTH_CLIENT_ID }}
           GITHUB_CLIENT_SECRET: ${{ secrets.GH_OAUTH_CLIENT_SECRET }}
+          GH_APP_SLUG: ${{ secrets.GH_APP_SLUG }}
           TURNSTILE_SITE_KEY: ${{ secrets.TURNSTILE_SITE_KEY }}
           TURNSTILE_SECRET: ${{ secrets.TURNSTILE_SECRET }}
           APP_URL: ${{ secrets.APP_URL }}
@@ -68,7 +69,7 @@ jobs:
           sed -i "s/PON-AQUI-EL-ID/$ID/" wrangler.toml
           $W d1 execute entropia --remote --file schema.sql
           # Secretos opcionales: solo se suben los que existen (los demás se quedan como estén).
-          for NAME in ENTROPIA_TOKEN OWNER_EMAIL RESEND_API_KEY EMAIL_FROM GOOGLE_CLIENT_ID GOOGLE_CLIENT_SECRET GITHUB_CLIENT_ID GITHUB_CLIENT_SECRET TURNSTILE_SITE_KEY TURNSTILE_SECRET APP_URL; do
+          for NAME in ENTROPIA_TOKEN OWNER_EMAIL RESEND_API_KEY EMAIL_FROM GOOGLE_CLIENT_ID GOOGLE_CLIENT_SECRET GITHUB_CLIENT_ID GITHUB_CLIENT_SECRET GH_APP_SLUG TURNSTILE_SITE_KEY TURNSTILE_SECRET APP_URL; do
             VAL="${!NAME}"
             if [ -n "$VAL" ]; then printf '%s' "$VAL" | $W secret put "$NAME" >/dev/null && echo "Secreto $NAME actualizado"; fi
           done

@@ -18,11 +18,11 @@ import { CAT_COLORS, OTHER, CAT_MAX, categories, catColor as moneyColor, setCate
 import { dayMarkdown, weekMarkdown, weekId } from './export-md.js';
 import { vaultSupported, writeToVault, bridgeFolder, readText, writeText } from './vault.js';
 import { STATE_FILE, INBOX_FILE, parseInbox, inboxText, stateFileText, applyOps, describeOp } from './bridge.js';
-import { loadGithub, saveGithub, syncGithub, githubProjects, whoAmI, scanYears, importHistory, reposOf, cleanRepo, projectsWithRepo, loadRepoCache, saveRepoCache, listRepos, fetchRepoDetail, importRepo, linkRepo, unlinkRepo, IMPORT_DEFAULTS } from './github.js';
+import { loadGithub, saveGithub, connectedGithub, disconnectedGithub, needsRefresh, readGithubReturn, installUrl, countInstallations, syncGithub, githubProjects, whoAmI, scanYears, importHistory, reposOf, cleanRepo, projectsWithRepo, loadRepoCache, saveRepoCache, listRepos, fetchRepoDetail, importRepo, linkRepo, unlinkRepo, IMPORT_DEFAULTS } from './github.js';
 import { CARDS, CARD_NAMES, NEWS_SOURCES, TOPIC_MAX, panelConfig, loadPanelCache, savePanelCache, cleanGhUser, fetchRecentRepos, repoStats, heatLevel, agentStats, isActive, sessionMins, tokensOf, shortTokens, shortMinutes, fetchNews, newsKey } from './panel.js';
 import { loadRemote, saveRemote, remoteOn, cleanUrl, syncRemote, sendMessage, deleteMessage, TOOL_NAMES, lastSessionByProject, sessionMinutes } from './remote.js';
 import { SERVER_URL } from './config.js';
-import { authConfig, startEmail, verifyEmail, redeemTicket, oauthStart, getMe, renameMe, logout, closeSession, unlink, newKey, dropKey, deleteAccount, accountState, deviceLabel, markedDays, firstSyncPlan, mergeStates, readReturn, initialOf, PROVIDER_LABELS } from './account.js';
+import { githubConnect, githubTicket, githubRefresh, authConfig, startEmail, verifyEmail, redeemTicket, oauthStart, getMe, renameMe, logout, closeSession, unlink, newKey, dropKey, deleteAccount, accountState, deviceLabel, markedDays, firstSyncPlan, mergeStates, readReturn, initialOf, PROVIDER_LABELS } from './account.js';
 import { icons } from './icons.js';
 import * as reminders from './reminders.js';
 import { makeBackup, backupFileName, readBackup, summarize, isEmpty } from './backup.js';
@@ -2692,7 +2692,8 @@ const aiActions = {
     commit(unlinkRepo(state, pid, el.dataset.repo));
     toast('Repo quitado del proyecto. Lo que se trajo se queda.');
   },
-  'gh-token-clear': () => { gh = { ...gh, token: '', login: '' }; saveGithub(gh); renderSheet(); },
+  'gh-token-clear': () => { gh = disconnectedGithub(gh); saveGithub(gh); repoCache = { at: null, who: '', list: [] }; saveRepoCache(repoCache); renderSheet(); render(); },
+  'gh-connect': () => connectGithub(),
   'ai-retry': (el) => {
     ai.chat = ai.chat.filter((x) => x.id !== el.dataset.m);
     sendAi('', true);
@@ -2959,6 +2960,68 @@ function bridgeSection() {
 
 // ——— GitHub ———
 let gh = loadGithub();
+ui.ghCfg = undefined; // /auth/config del servidor: ¿hay botón de GitHub y cómo se llama la app?
+
+/** Renueva el token del botón «Conectar con GitHub» si caduca. Sin servidor o sin renovación, no hace nada. */
+let ghRefreshing = null;
+async function ensureGithub() {
+  if (!needsRefresh(gh) || !serverUrl()) return;
+  ghRefreshing ||= (async () => {
+    try {
+      gh = connectedGithub(gh, { ...(await githubRefresh(serverUrl(), gh.refresh)), login: gh.login });
+    } catch (err) {
+      if (err.status !== 401) return; // sin red o servidor caído: se intenta con el que hay
+      gh = { ...disconnectedGithub(gh), error: 'La conexión con GitHub ha caducado. Vuelve a conectar en Ajustes.' };
+    } finally { saveGithub(gh); ghRefreshing = null; }
+  })();
+  await ghRefreshing;
+}
+
+function loadGhCfg() {
+  const server = serverUrl();
+  if (!server || ui.ghCfg !== undefined) return;
+  ui.ghCfg = null;
+  authConfig(server).then((c) => { ui.ghCfg = c; }, () => { ui.ghCfg = { methods: {} }; })
+    .finally(() => { if (ui.sheet?.type === 'settings') renderSheet(); });
+}
+const ghButton = () => !!(serverUrl() && ui.ghCfg?.methods?.github);
+
+async function connectGithub() {
+  const server = serverUrl();
+  if (!server) { toast('No hay servidor configurado.'); return; }
+  ui.ghConnecting = true; renderSheet();
+  try { location.href = (await githubConnect(server, appBack())).url; } catch (err) { ui.ghConnecting = false; renderSheet(); toast(err.message); }
+}
+
+/** Vuelta de GitHub: ?github=… (canjear), ?github_error=… o ?installation_id=… (repos elegidos). */
+async function handleGithubReturn() {
+  const ret = readGithubReturn(location.href);
+  if (!ret) return;
+  history.replaceState(null, '', ret.clean);
+  if (ret.error) { toast(ret.error); return; }
+  if (ret.installed && !ret.ticket) {
+    toast('Repos actualizados en GitHub.');
+    if (gh.token) { repoCache = { at: null, who: '', list: [] }; saveRepoCache(repoCache); runRepos({ quiet: false }); }
+    return;
+  }
+  const server = serverUrl();
+  if (!server) return;
+  try {
+    const t = await githubTicket(server, ret.ticket);
+    gh = connectedGithub(gh, t);
+    saveGithub(gh);
+    repoCache = { at: null, who: '', list: [] }; saveRepoCache(repoCache);
+    // Una GitHub App sin instalar no ve ningún repo: se manda a elegirlos y GitHub vuelve aquí.
+    if (gh.refresh) {
+      if (!ui.ghCfg) { try { ui.ghCfg = await authConfig(server); } catch { /* sin nombre de app */ } }
+      const slug = ui.ghCfg?.githubApp;
+      if (slug && (await countInstallations(gh.token)) === 0) { toast('Ahora elige qué repos ve Entropía.'); location.href = installUrl(slug); return; }
+    }
+    toast(`GitHub conectado${gh.login ? ` como @${gh.login}` : ''}.`);
+    render();
+    runGithubSync({ quiet: true });
+  } catch (err) { toast(err.message); }
+}
 
 function maybeGithub() {
   if (!navigator.onLine || !state.settings.onboarded || !githubProjects(state).length) return;
@@ -2974,6 +3037,7 @@ async function runGithubSync({ quiet = true } = {}) {
   if (!quiet) { render(); if (ui.sheet?.type === 'settings') renderSheet(); }
   let note = null;
   try {
+    await ensureGithub();
     const r = await syncGithub(state, gh, { today });
     const err = r.errors[0];
     gh = { ...r.gh, at: new Date().toISOString(), error: err ? (err.project ? `«${err.project.name}»: ${err.error}` : err.error) : null };
@@ -2995,20 +3059,35 @@ function githubSection() {
   const rows = list.length
     ? `<ul class="backup-sum">${list.map(({ project, repo }) => `<li>${esc(project.name)} · <span class="mono">${esc(repo)}</span></li>`).join('')}</ul>`
     : '<p class="hint">Ningún proyecto tiene enlazado un repositorio de GitHub. Añádelo desde Proyectos › Repositorios o al editar el proyecto.</p>';
-  const token = gh.token
-    ? `<div class="setting"><div><div style="font-weight:600">Token guardado</div><div class="hint">${gh.login ? `Solo tus commits (${esc(gh.login)}).` : 'Se comprobará en la próxima sincronización.'}</div></div>
-        <button type="button" class="btn ghost sm" data-act="gh-token-clear">Quitar</button></div>`
-    : `<form data-form="gh-token" class="stack">
-        <input name="token" type="password" class="input" autocomplete="off" placeholder="Token (opcional, para repos privados)" aria-label="Token de GitHub">
-        <button type="submit" class="btn block">Guardar token</button>
-      </form>`;
+  loadGhCfg();
+  const manual = `<form data-form="gh-token" class="stack">
+        <input name="token" type="password" class="input" autocomplete="off" placeholder="Token de GitHub" aria-label="Token de GitHub">
+        <button type="submit" class="btn ghost block">Guardar token</button>
+      </form>
+      <p class="hint">Crea un token «fine-grained» de solo lectura con «All repositories» y permisos Contents, Pull requests, Issues y Actions. Se guarda solo en este dispositivo y no va en la copia.</p>`;
+  const slug = ui.ghCfg?.githubApp || '';
+  let token;
+  if (gh.token && gh.via === 'app') {
+    token = `<div class="setting"><div><div style="font-weight:600">Conectado${gh.login ? ` como @${esc(gh.login)}` : ''}</div><div class="hint">Solo lectura. Entropía ve los repos que elegiste en GitHub.</div></div>
+        <button type="button" class="btn ghost sm" data-act="gh-token-clear">Desconectar</button></div>
+      <a class="btn ghost block" href="${esc(installUrl(slug))}" rel="noopener">Elegir qué repos ve Entropía</a>`;
+  } else if (gh.token) {
+    token = `<div class="setting"><div><div style="font-weight:600">Token guardado</div><div class="hint">${gh.login ? `Solo tus commits (${esc(gh.login)}).` : 'Se comprobará en la próxima sincronización.'}</div></div>
+        <button type="button" class="btn ghost sm" data-act="gh-token-clear">Quitar</button></div>
+      ${ghButton() ? '<p class="hint">Puedes cambiarlo por el botón «Conectar con GitHub»: quita el token y aparecerá.</p>' : ''}`;
+  } else if (ghButton()) {
+    token = `<button type="button" class="btn block" data-act="gh-connect" ${ui.ghConnecting ? 'disabled' : ''}>${ui.ghConnecting ? 'Abriendo GitHub…' : 'Conectar con GitHub'}</button>
+      <p class="hint">Se abre GitHub, eliges qué repos compartir (también privados) y vuelves aquí ya conectado. Solo lectura.</p>
+      <details><summary class="hint">Usar un token a mano</summary>${manual}</details>`;
+  } else {
+    token = `${manual}<p class="hint">Sin token solo ve repositorios públicos y cuenta los commits de todos.</p>`;
+  }
   return `
   <div class="stack" style="margin-top:24px">
     <h3 class="section-title">GitHub</h3>
     <p class="hint">Trae los commits y los PR fusionados de los repositorios de tus proyectos y los apunta como logros: uno por PR y uno por día con commits. Se mira sola cada pocas horas al abrir la app.</p>
     ${rows}
     ${token}
-    <p class="hint">Sin token solo ve repositorios públicos y cuenta los commits de todos. Para privados, crea un token «fine-grained» de solo lectura con «All repositories» y permisos Contents, Pull requests, Issues y Actions (para verlo todo en Proyectos › Repositorios). Se guarda solo en este dispositivo y no va en la copia.</p>
     ${gh.at ? `<p class="hint">Última vez: ${timeAgo(gh.at)}${gh.error ? ` · ${esc(gh.error)}` : ''}.</p>` : ''}
     <button type="button" class="btn block" data-act="gh-sync" ${ui.ghBusy || !list.length ? 'disabled' : ''}>${ui.ghBusy ? 'Trayendo…' : 'Traer actividad ahora'}</button>
     ${githubHistory()}
@@ -3023,7 +3102,7 @@ function githubHistory() {
   const loose = unlinkedRepos(state, linked).slice(0, 8);
   const scan = ui.ghScan;
   let body;
-  if (!gh.token) body = '<p class="hint">Para traer el historial hace falta un token (arriba). GitHub no deja consultarlo sin él.</p>';
+  if (!gh.token) body = '<p class="hint">Para traer el historial hace falta conectar GitHub (arriba). GitHub no deja consultarlo sin eso.</p>';
   else if (scan === 'busy') body = '<p class="hint">Mirando en qué años tienes actividad…</p>';
   else if (scan?.years) {
     body = scan.years.length ? `
@@ -3050,6 +3129,7 @@ async function runGithubScan() {
   ui.ghScan = 'busy';
   renderSheet();
   try {
+    await ensureGithub();
     ui.ghScan = await scanYears({ token: gh.token });
   } catch (err) {
     ui.ghScan = err.message || 'No se pudo hablar con GitHub.';
@@ -3062,6 +3142,7 @@ async function runGithubImport() {
   if (!years.length) { toast('Marca al menos un año.'); return; }
   let note;
   try {
+    await ensureGithub();
     const r = await importHistory(state, years, { token: gh.token, onYear: (y) => { ui.ghImport = `Trayendo ${y}…`; if (ui.sheet?.type === 'settings') renderSheet(); } });
     if (r.state !== state) commit(r.state);
     const n = Object.values(r.repos).reduce((a, b) => a + b, 0);
@@ -3213,6 +3294,7 @@ async function runRepos({ quiet = true } = {}) {
   ui.reposTried = true;
   render();
   try {
+    await ensureGithub();
     if (gh.token && !gh.login) { gh = { ...gh, login: await whoAmI(gh.token) }; saveGithub(gh); }
     const list = await listRepos({ token: gh.token, user: ghWho() });
     repoCache = { at: new Date().toISOString(), who: repoWho(), list };
@@ -3341,6 +3423,7 @@ async function runRepoDetail(full) {
   if (old?.busy) return;
   ui.repoDetail[key] = { ...old, busy: true, error: null };
   try {
+    await ensureGithub();
     const data = await fetchRepoDetail(full, { token: gh.token });
     ui.repoDetail[key] = { at: new Date().toISOString(), data, busy: false };
     // GitHub devuelve 202 la primera vez que se piden las estadísticas: se reintenta una vez.
@@ -3414,6 +3497,7 @@ async function submitRepoAdd(f) {
   commit(s);
   const errors = [];
   const tot = { commits: 0, wins: 0, milestones: 0 };
+  await ensureGithub();
   let login = gh.login;
   if (gh.token && !login) { try { login = await whoAmI(gh.token); gh = { ...gh, login }; saveGithub(gh); } catch { /* sigue sin filtrar */ } }
   if (!gh.token) login = ghWho();
@@ -3964,6 +4048,7 @@ async function runPanelGithub({ quiet = true } = {}) {
   ui.panelGhBusy = true;
   if (!quiet) render();
   try {
+    await ensureGithub();
     if (gh.token && !gh.login) {
       try { gh = { ...gh, login: await whoAmI(gh.token) }; saveGithub(gh); } catch { /* lo dirá la consulta */ }
     }
@@ -5117,4 +5202,5 @@ if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.
 render();
 reminders.schedule(state.settings, () => dayStats(state, today, today));
 handleAuthReturn();
+handleGithubReturn();
 setTimeout(() => { syncBridge(); runRemoteSync(); maybeGithub(); }, 1500);

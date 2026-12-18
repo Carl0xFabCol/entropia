@@ -14,7 +14,11 @@ export function loadGithub(storage = globalThis.localStorage) {
   try {
     const raw = JSON.parse(storage.getItem(KEY) || 'null') || {};
     const txt = (v) => (typeof v === 'string' ? v : '');
-    return { token: txt(raw.token), login: txt(raw.login), synced: raw.synced && typeof raw.synced === 'object' ? raw.synced : {}, at: txt(raw.at) || null, error: txt(raw.error) || null };
+    return {
+      token: txt(raw.token), login: txt(raw.login), synced: raw.synced && typeof raw.synced === 'object' ? raw.synced : {}, at: txt(raw.at) || null, error: txt(raw.error) || null,
+      // Con el botón «Conectar con GitHub» (via 'app') el token puede caducar y se renueva con `refresh`.
+      via: raw.via === 'app' ? 'app' : '', refresh: txt(raw.refresh) || null, expires: txt(raw.expires) || null,
+    };
   } catch {
     return { token: '', login: '', synced: {} };
   }
@@ -23,6 +27,39 @@ export function loadGithub(storage = globalThis.localStorage) {
 export function saveGithub(gh, storage = globalThis.localStorage) {
   try { storage.setItem(KEY, JSON.stringify(gh)); } catch { /* sin espacio */ }
 }
+
+/** Guarda lo que devuelve el botón «Conectar con GitHub» (sustituye a un token pegado a mano). */
+export function connectedGithub(gh, { token, refresh = null, expires = null, login = '' }) {
+  return { ...gh, token, refresh, expires, login: login || '', via: 'app', error: null };
+}
+
+/** Quita la conexión (botón o token a mano); lo ya sincronizado se recuerda. */
+export const disconnectedGithub = (gh) => ({ ...gh, token: '', login: '', refresh: null, expires: null, via: '' });
+
+/** El token del botón caduca (o caducará en 5 minutos) y hay con qué renovarlo. */
+export function needsRefresh(gh, now = Date.now()) {
+  return !!(gh.token && gh.via === 'app' && gh.refresh && gh.expires && Date.parse(gh.expires) - now < 5 * 60_000);
+}
+
+/** Lee ?github=…, ?github_error=… y la vuelta de elegir repos (?installation_id=…) de la dirección. */
+export function readGithubReturn(href) {
+  const u = new URL(href);
+  const keys = ['github', 'github_error', 'installation_id', 'setup_action', 'code', 'state'];
+  const ticket = u.searchParams.get('github');
+  const error = u.searchParams.get('github_error');
+  const installed = u.searchParams.get('installation_id') || u.searchParams.get('setup_action');
+  if (!ticket && !error && !installed) return null;
+  for (const k of keys) u.searchParams.delete(k);
+  return { ticket, error, installed: !!installed, clean: u.toString() };
+}
+
+/** Instalaciones de la GitHub App que ve este token (0 = aún no has elegido repos). null si no se sabe. */
+export async function countInstallations(token, fetchFn) {
+  try { const r = await githubApi('/user/installations?per_page=1', { token, fetchFn }); return Number.isFinite(r?.total_count) ? r.total_count : null; } catch { return null; }
+}
+
+/** Dónde elegir qué repos ve Entropía: la página de la GitHub App, o la lista de apps instaladas. */
+export const installUrl = (slug) => (slug ? `https://github.com/apps/${encodeURIComponent(slug)}/installations/new` : 'https://github.com/settings/installations');
 
 /** «dueño/repo» de un enlace de GitHub, o null. */
 export function parseRepo(url) {

@@ -6,7 +6,8 @@
 // la app. Ver server/README.md → «Cuentas de usuario».
 //   RESEND_API_KEY + EMAIL_FROM       código por correo (Resend)
 //   GOOGLE_CLIENT_ID + GOOGLE_CLIENT_SECRET
-//   GITHUB_CLIENT_ID + GITHUB_CLIENT_SECRET
+//   GITHUB_CLIENT_ID + GITHUB_CLIENT_SECRET   entrar con GitHub y botón «Conectar con GitHub» (mejor una GitHub App)
+//   GH_APP_SLUG                        (opcional) nombre corto de la GitHub App, para el enlace «Elegir repos»
 //   TURNSTILE_SITE_KEY + TURNSTILE_SECRET   (opcional) freno a bots en el formulario del correo
 //   OWNER_EMAIL                        quien entre con este correo hereda los datos del token único
 //   APP_URL                            dirección de la app para el enlace del correo
@@ -222,6 +223,21 @@ const PROVIDERS = {
 };
 export const PROVIDER_NAMES = { email: 'Correo', google: 'Google', github: 'GitHub' };
 
+/** Pide o renueva un token de GitHub (code o refresh_token). */
+async function githubToken(env, f, params) {
+  const res = await f('https://github.com/login/oauth/access_token', {
+    method: 'POST', headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ client_id: env.GITHUB_CLIENT_ID, client_secret: env.GITHUB_CLIENT_SECRET, ...params }),
+  });
+  return (await res.json().catch(() => null)) || {};
+}
+
+/** Lo que recibe la app: el token y, si caduca (GitHub App), cuándo y cómo renovarlo. */
+function tokenOut(t, now) {
+  const secs = Number(t.expires_in);
+  return { token: t.access_token, refresh: t.refresh_token || null, expires: secs > 0 ? iso(now + secs * 1000) : null };
+}
+
 // --- Rutas /auth/* -----------------------------------------------------------------------
 
 async function body(req, max = 20_000) {
@@ -250,7 +266,7 @@ export async function authRoutes(req, url, env, store, { send, allowedOrigins, n
   };
 
   if (path === '/auth/config' && m === 'GET') {
-    return send({ methods: methods(env), turnstile: env.TURNSTILE_SITE_KEY || null });
+    return send({ methods: methods(env), turnstile: env.TURNSTILE_SITE_KEY || null, githubApp: env.GH_APP_SLUG || null });
   }
 
   // 1. Pedir el código.
@@ -319,6 +335,35 @@ export async function authRoutes(req, url, env, store, { send, allowedOrigins, n
     return login(user, b.device, t.created);
   }
 
+  // «Conectar con GitHub»: la app recibe un token de GitHub de solo lectura para sus repos, sin
+  // pegarlo a mano. Usa la misma app de GitHub que la entrada y no necesita cuenta de Entropía.
+  if (path === '/auth/github/connect' && m === 'POST') {
+    if (!methods(env).github) throw err('GitHub aún no está configurado en el servidor.', 503);
+    const b = await body(req);
+    const state = randomToken('s_', 24);
+    await store.kvPut(`oauth:${state}`, { provider: 'github', purpose: 'connect', back: safeReturn(b.return, env, allowedOrigins) }, iso(now + LIMITS.stateTtl));
+    // Una GitHub App ignora `scope` (manda lo que elegiste al crearla); una OAuth App lo necesita.
+    const q = new URLSearchParams({ client_id: env.GITHUB_CLIENT_ID, scope: 'repo read:user', redirect_uri: `${url.origin}/auth/oauth/github/callback`, state });
+    return send({ url: `${PROVIDERS.github.authorize}?${q}` });
+  }
+  if (path === '/auth/github/ticket' && m === 'POST') {
+    const b = await body(req);
+    const hash = await sha256(String(b.ticket || ''));
+    const t = await store.kvGet(`ghticket:${hash}`);
+    if (!t) throw err('La conexión con GitHub ha caducado. Vuelve a pulsar el botón.', 410);
+    await store.kvDel(`ghticket:${hash}`);
+    return send(t);
+  }
+  if (path === '/auth/github/refresh' && m === 'POST') {
+    if (!methods(env).github) throw err('GitHub aún no está configurado en el servidor.', 503);
+    const b = await body(req);
+    if (!b.refresh) throw err('Falta el token de renovación.');
+    if (!(await allow(store, `ghrefresh:${ipOf(req)}`, 60, HOUR, now))) throw err('Demasiadas renovaciones. Prueba dentro de una hora.', 429);
+    const t = await githubToken(env, f, { grant_type: 'refresh_token', refresh_token: String(b.refresh) });
+    if (!t.access_token) throw err('GitHub ya no acepta la conexión. Vuelve a conectar.', 401);
+    return send(tokenOut(t, now));
+  }
+
   // Google / GitHub: la app pide la dirección del proveedor y navega a ella.
   const start = path.match(/^\/auth\/oauth\/(google|github)\/start$/);
   if (start && m === 'POST') {
@@ -340,7 +385,23 @@ export async function authRoutes(req, url, env, store, { send, allowedOrigins, n
     const fail = (msg) => Response.redirect(withParam(st?.back || fallback, 'acceso_error', msg), 302);
     if (!st || st.provider !== p) return fail('La entrada ha caducado. Vuelve a intentarlo.');
     await store.kvDel(`oauth:${url.searchParams.get('state')}`);
+    if (st.purpose === 'connect' && (url.searchParams.get('error') || !url.searchParams.get('code'))) {
+      return Response.redirect(withParam(st.back, 'github_error', 'Has cancelado la conexión con GitHub.'), 302);
+    }
     if (url.searchParams.get('error') || !url.searchParams.get('code')) return fail('Has cancelado la entrada.');
+    if (st.purpose === 'connect') {
+      const back = (k, v) => Response.redirect(withParam(st.back, k, v), 302);
+      try {
+        const t = await githubToken(env, f, { code: url.searchParams.get('code'), redirect_uri: `${url.origin}/auth/oauth/github/callback` });
+        if (!t.access_token) return back('github_error', 'GitHub no ha aceptado la conexión.');
+        const u = await (await f('https://api.github.com/user', { headers: { Authorization: `Bearer ${t.access_token}`, Accept: 'application/vnd.github+json', 'User-Agent': 'entropia-servidor' } })).json().catch(() => ({}));
+        const ticket = randomToken('t_', 24);
+        await store.kvPut(`ghticket:${await sha256(ticket)}`, { ...tokenOut(t, now), login: String(u?.login || '') }, iso(now + LIMITS.ticketTtl));
+        return back('github', ticket);
+      } catch {
+        return back('github_error', 'No se ha podido conectar con GitHub.');
+      }
+    }
     try {
       const prof = await PROVIDERS[p].profile(env, url.searchParams.get('code'), `${url.origin}/auth/oauth/${p}/callback`, f);
       let user; let created = false;

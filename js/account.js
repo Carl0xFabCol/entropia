@@ -32,6 +32,9 @@ export const startEmail = (server, { email, back, turnstile }, fetchFn) => call(
 export const verifyEmail = (server, { email, code, device }, fetchFn) => call(server, '/auth/email/verify', { method: 'POST', body: { email, code, device }, fetchFn });
 export const redeemTicket = (server, { ticket, device }, fetchFn) => call(server, '/auth/ticket', { method: 'POST', body: { ticket, device }, fetchFn });
 export const oauthStart = (server, { provider, back, token }, fetchFn) => call(server, `/auth/oauth/${provider}/start`, { method: 'POST', body: { return: back, link: !!token }, token, fetchFn });
+export const githubConnect = (server, back, fetchFn) => call(server, '/auth/github/connect', { method: 'POST', body: { return: back }, fetchFn });
+export const githubTicket = (server, ticket, fetchFn) => call(server, '/auth/github/ticket', { method: 'POST', body: { ticket }, fetchFn });
+export const githubRefresh = (server, refresh, fetchFn) => call(server, '/auth/github/refresh', { method: 'POST', body: { refresh }, fetchFn });
 export const getMe = (r, fetchFn) => call(r.url, '/auth/me', { token: r.token, fetchFn });
 export const renameMe = (r, name, fetchFn) => call(r.url, '/auth/me', { method: 'PATCH', body: { name }, token: r.token, fetchFn });
 export const logout = (r, fetchFn) => call(r.url, '/auth/logout', { method: 'POST', body: {}, token: r.token, fetchFn });

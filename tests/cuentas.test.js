@@ -227,3 +227,46 @@ test('D1: el esquema se puede repetir, migra lo del token y las consultas funcio
   assert.equal((await call('/auth/me', { method: 'DELETE', token: r.token, body: { confirm: 'yo@correo.com' } })).status, 200);
   assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM agent_sessions').first()).n, 0);
 });
+
+test('Conectar con GitHub: botón, token de solo lectura y renovación', async () => {
+  const seen = [];
+  const FETCH = async (url, init = {}) => {
+    const u = String(url);
+    const j = (b) => new Response(JSON.stringify(b), { headers: { 'Content-Type': 'application/json' } });
+    if (u.includes('login/oauth/access_token')) {
+      const b = JSON.parse(init.body);
+      seen.push(b);
+      if (b.grant_type === 'refresh_token') return j(b.refresh_token === 'ghr_bueno' ? { access_token: 'ghu_nuevo', refresh_token: 'ghr_otro', expires_in: 28800 } : { error: 'bad_refresh_token' });
+      return j({ access_token: 'ghu_x', refresh_token: 'ghr_bueno', expires_in: 28800 });
+    }
+    if (u.endsWith('/user')) return j({ id: 7, login: 'carl' });
+    throw new Error(`fetch inesperado ${u}`);
+  };
+  const { call } = setup({ GITHUB_CLIENT_ID: 'cid', GITHUB_CLIENT_SECRET: 'sec', GH_APP_SLUG: 'entropia-app', FETCH });
+  assert.equal((await (await call('/auth/config')).json()).githubApp, 'entropia-app');
+  const s = await (await call('/auth/github/connect', { method: 'POST', body: { return: `${APP}/entropia/#ajustes` } })).json();
+  const auth = new URL(s.url);
+  assert.equal(auth.searchParams.get('redirect_uri'), `${BASE}/auth/oauth/github/callback`, 'misma vuelta que la entrada');
+  const state = auth.searchParams.get('state');
+
+  const back = await call(`/auth/oauth/github/callback?code=abc&state=${state}`);
+  const to = new URL(back.headers.get('Location'));
+  assert.equal(to.origin + to.pathname, `${APP}/entropia/`);
+  assert.equal(to.searchParams.get('acceso'), null, 'no inicia sesión en Entropía');
+  const ticket = to.searchParams.get('github');
+  const t = await (await call('/auth/github/ticket', { method: 'POST', body: { ticket } })).json();
+  assert.equal(t.token, 'ghu_x');
+  assert.equal(t.refresh, 'ghr_bueno');
+  assert.equal(t.login, 'carl');
+  assert.ok(Date.parse(t.expires) > Date.now());
+  assert.equal((await call('/auth/github/ticket', { method: 'POST', body: { ticket } })).status, 410, 'el pase solo vale una vez');
+
+  const r = await (await call('/auth/github/refresh', { method: 'POST', body: { refresh: 'ghr_bueno' } })).json();
+  assert.equal(r.token, 'ghu_nuevo');
+  assert.equal(seen.at(-1).client_secret, 'sec');
+  assert.equal((await call('/auth/github/refresh', { method: 'POST', body: { refresh: 'ghr_malo' } })).status, 401);
+
+  const c = await (await call('/auth/github/connect', { method: 'POST', body: { return: `${APP}/entropia/` } })).json();
+  const cancel = await call(`/auth/oauth/github/callback?error=access_denied&state=${new URL(c.url).searchParams.get('state')}`);
+  assert.match(new URL(cancel.headers.get('Location')).searchParams.get('github_error'), /cancelado/);
+});
