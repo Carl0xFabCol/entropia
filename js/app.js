@@ -17,7 +17,8 @@ import { CAT_COLORS, OTHER, CAT_MAX, categories, catColor as moneyColor, setCate
 import { dayMarkdown, weekMarkdown, weekId } from './export-md.js';
 import { vaultSupported, writeToVault, bridgeFolder, readText, writeText } from './vault.js';
 import { STATE_FILE, INBOX_FILE, parseInbox, inboxText, stateFileText, applyOps, describeOp } from './bridge.js';
-import { loadGithub, saveGithub, syncGithub, githubProjects, parseRepo } from './github.js';
+import { loadGithub, saveGithub, syncGithub, githubProjects, parseRepo, whoAmI } from './github.js';
+import { CARDS, CARD_NAMES, NEWS_SOURCES, TOPIC_MAX, panelConfig, loadPanelCache, savePanelCache, cleanGhUser, fetchRecentRepos, repoStats, heatLevel, agentStats, isActive, sessionMins, tokensOf, shortTokens, shortMinutes, fetchNews, newsKey } from './panel.js';
 import { loadRemote, saveRemote, remoteOn, cleanUrl, syncRemote, sendMessage, deleteMessage, TOOL_NAMES, lastSessionByProject, sessionMinutes } from './remote.js';
 import { icons } from './icons.js';
 import * as reminders from './reminders.js';
@@ -71,6 +72,13 @@ const ui = {
   finSel: null,
   catKind: 'gasto',
   week: null,
+  panelShown: null,
+  panelGhBusy: false,
+  panelNewsBusy: false,
+  panelAgentDays: 1,
+  panelAgentFilter: 'todas',
+  panelTopic: null,
+  panelConnOpen: null,
 };
 
 // Modo IA: claves y conversación, guardadas aparte de los datos (no van en la copia).
@@ -112,6 +120,7 @@ function route() {
   const r = location.hash.replace(/^#\/?/, '');
   if (r === 'ia') return state.settings.ai ? 'ia' : 'hoy';
   if (r === 'objetivos') return 'proyectos';
+  if (r === 'panel' || r.startsWith('panel/')) return 'panel';
   return ['hoy', 'mapa', 'proyectos', 'semana', 'finanzas'].includes(r) ? r : 'hoy';
 }
 
@@ -201,8 +210,8 @@ function taskRow(it, key, value, editable) {
 
 function nav(current) {
   const tab = (id, label, icon) =>
-    `<a href="#${id}" ${current === id || (id === 'proyectos' && current === 'semana') ? 'aria-current="page"' : ''}>${icon}${label}</a>`;
-  const fab = current === 'ia' ? ''
+    `<a href="#${id}" ${current === id || (id === 'proyectos' && current === 'semana') || (id === 'panel' && current === 'finanzas') ? 'aria-current="page"' : ''}>${icon}${label}</a>`;
+  const fab = current === 'ia' || current === 'panel' ? ''
     : current === 'finanzas'
       ? ui.finKind === 'patrimonio'
         ? `<button type="button" class="fab" data-act="new-asset" aria-label="Añadir activo o deuda">${icons.plus}</button>`
@@ -211,7 +220,7 @@ function nav(current) {
   return `
     ${fab}
     <nav class="tabs ${state.settings.ai ? 'five' : 'four'}" aria-label="Secciones"><div class="inner">
-      ${tab('hoy', 'Hoy', icons.sun)}${tab('mapa', 'Mapa', icons.grid)}${state.settings.ai ? tab('ia', 'IA', icons.spark) : ''}${tab('proyectos', 'Proyectos', icons.folder)}${tab('finanzas', 'Finanzas', icons.wallet)}
+      ${tab('hoy', 'Hoy', icons.sun)}${tab('mapa', 'Mapa', icons.grid)}${state.settings.ai ? tab('ia', 'IA', icons.spark) : ''}${tab('panel', 'Panel', icons.panel)}${tab('proyectos', 'Proyectos', icons.folder)}
     </div></nav>`;
 }
 
@@ -1503,7 +1512,7 @@ function sheetRestore(sh) {
 function renderSheet() {
   const s = ui.sheet;
   if (!s) { sheetRoot.innerHTML = ''; return; }
-  const body = { item: sheetItem, goal: sheetGoal, project: sheetProject, milestone: sheetMilestone, win: sheetWin, money: sheetMoney, asset: sheetAsset, cats: sheetCats, qty: sheetQty, settings: sheetSettings, modes: sheetModes, restore: sheetRestore, 'ai-models': sheetModels, 'ai-prov': sheetProviders, 'ai-history': sheetHistory, 'ai-memory': sheetMemory, sessions: sheetSessions }[s.type](s);
+  const body = { item: sheetItem, goal: sheetGoal, project: sheetProject, milestone: sheetMilestone, win: sheetWin, money: sheetMoney, asset: sheetAsset, cats: sheetCats, qty: sheetQty, settings: sheetSettings, modes: sheetModes, restore: sheetRestore, 'ai-models': sheetModels, 'ai-prov': sheetProviders, 'ai-history': sheetHistory, 'ai-memory': sheetMemory, sessions: sheetSessions, 'panel-cards': sheetPanelCards, 'panel-news': sheetPanelNews }[s.type](s);
   const wasOpen = !!sheetRoot.firstElementChild;
   // Al repintar una hoja abierta se conserva dónde estaba el scroll.
   const prev = wasOpen && sheetRoot.querySelector('.sheet');
@@ -2909,6 +2918,453 @@ function remoteSection() {
   </div>`;
 }
 
+// ——— Panel ———
+// Tarjetas con lo que pasa fuera de la app; al pulsar una se abre su dashboard (#panel/<id>).
+let panelCache = loadPanelCache();
+
+const panelSec = () => {
+  const m = location.hash.match(/^#\/?panel\/([a-z]+)/);
+  return m && CARDS.includes(m[1]) ? m[1] : null;
+};
+
+function ghWho() { return gh.login || panelCache.ghUser || ''; }
+const ghReady = () => !!(gh.token || ghWho());
+
+async function runPanelGithub({ quiet = true } = {}) {
+  if (ui.panelGhBusy || !ghReady()) return;
+  if (!navigator.onLine) { if (!quiet) toast('Sin conexión.'); return; }
+  ui.panelGhBusy = true;
+  if (!quiet) render();
+  try {
+    if (gh.token && !gh.login) {
+      try { gh = { ...gh, login: await whoAmI(gh.token) }; saveGithub(gh); } catch { /* lo dirá la consulta */ }
+    }
+    const repos = await fetchRecentRepos({ token: gh.token, login: gh.login, user: panelCache.ghUser });
+    panelCache = { ...panelCache, github: { at: new Date().toISOString(), error: null, repos, who: ghWho() } };
+  } catch (err) {
+    panelCache = { ...panelCache, github: { ...panelCache.github, at: new Date().toISOString(), error: err.message || 'No se pudo hablar con GitHub.' } };
+    if (!quiet) toast(panelCache.github.error);
+  } finally {
+    ui.panelGhBusy = false;
+    savePanelCache(panelCache);
+    if (route() === 'panel' && !document.activeElement?.matches?.('input, textarea')) render();
+  }
+}
+
+async function runPanelNews({ quiet = true } = {}) {
+  const cfg = panelConfig(state.settings).news;
+  if (ui.panelNewsBusy || !cfg.topics.length || !Object.values(cfg.sources).some(Boolean)) return;
+  if (!navigator.onLine) { if (!quiet) toast('Sin conexión.'); return; }
+  ui.panelNewsBusy = true;
+  if (!quiet) render();
+  try {
+    const items = await fetchNews(cfg);
+    panelCache = { ...panelCache, news: { at: new Date().toISOString(), error: null, items, key: newsKey(cfg) } };
+  } catch (err) {
+    panelCache = { ...panelCache, news: { ...panelCache.news, at: new Date().toISOString(), error: err.message } };
+    if (!quiet) toast(err.message);
+  } finally {
+    ui.panelNewsBusy = false;
+    savePanelCache(panelCache);
+    if (route() === 'panel' && !document.activeElement?.matches?.('input, textarea')) render();
+  }
+}
+
+/** Al abrir el panel se refresca lo que haya caducado (GitHub cada hora, noticias cada 3 h). */
+function maybePanel() {
+  if (route() !== 'panel' || !navigator.onLine) return;
+  const old = (at, h) => !at || Date.now() - Date.parse(at) > h * 3600e3;
+  const g = panelCache.github;
+  if (ghReady() && (old(g.at, 1) || g.who !== ghWho())) runPanelGithub();
+  const cfg = panelConfig(state.settings).news;
+  if (old(panelCache.news.at, 3) || panelCache.news.key !== newsKey(cfg)) runPanelNews();
+  if (remoteOn(remote) && old(remote.at, 0.1)) runRemoteSync();
+}
+
+const kpi = (v, label, accent = false) => `<div class="kpi"><div class="v ${accent ? 'amber' : ''}">${v}</div><div class="k">${label}</div></div>`;
+const statusDotP = (st) => `<span class="cdot ${st}" aria-hidden="true"></span>`;
+const ST_LABEL = { ok: 'Activa', warn: 'Revisar', off: 'Apagada' };
+
+/** Conexiones de la app con su estado y su configuración. */
+function connections() {
+  const host = (u) => { try { return new URL(u).host; } catch { return u; } };
+  const memo = bridgeMemo();
+  const cfg = panelConfig(state.settings).news;
+  const srcOn = Object.keys(NEWS_SOURCES).filter((k) => cfg.sources[k]);
+  const pending = remote.messages.filter((m) => !m.delivered).length;
+  const perm = typeof Notification === 'undefined' ? 'unsupported' : Notification.permission;
+  const list = [
+    {
+      id: 'servidor', name: 'Servidor de Entropía', st: remoteOn(remote) ? (remote.error ? 'warn' : 'ok') : 'off',
+      sub: !remoteOn(remote) ? 'MCP remoto y sesiones de agentes' : remote.error ? remote.error : remote.at ? `Sincronizado ${relTime(remote.at)}` : 'Aún sin sincronizar',
+      rows: remoteOn(remote) ? [['Dirección', host(remote.url)], ['Sesiones recibidas', String(remote.sessions.length)], ['Mensajes pendientes', String(pending)]] : [],
+      actions: remoteOn(remote) ? [['remote-sync', 'Sincronizar'], ['settings', 'Configurar']] : [['settings', 'Conectar']],
+    },
+    {
+      id: 'github', name: 'GitHub', st: ghReady() || githubProjects(state).length ? (gh.error || panelCache.github.error ? 'warn' : 'ok') : 'off',
+      sub: gh.error || panelCache.github.error || (ghReady() ? `${ghWho() ? `@${ghWho()}` : 'Con token'}${panelCache.github.at ? ` · ${relTime(panelCache.github.at)}` : ''}` : 'Sin cuenta'),
+      rows: [['Cuenta', ghWho() ? `@${ghWho()}` : '—'], ['Token', gh.token ? 'Guardado (privados incluidos)' : 'Sin token (solo públicos)'],
+        ['Repos en proyectos', String(githubProjects(state).length)], ['Logros traídos', gh.at ? timeAgo(gh.at) : 'Nunca']],
+      actions: [['gh-sync', 'Traer logros'], ['settings', 'Configurar']],
+    },
+    {
+      id: 'puente', name: 'Carpeta del vault (MCP local)', st: state.settings.mcp ? (memo.error || ui.bridgeAsk ? 'warn' : 'ok') : 'off',
+      sub: !state.settings.mcp ? 'Agentes en este ordenador' : ui.bridgeAsk ? 'Falta dar permiso a la carpeta' : memo.error || (memo.at ? `Sincronizado ${timeAgo(memo.at)}` : 'Sin carpeta'),
+      rows: state.settings.mcp ? [['Carpeta', memo.root ? `${memo.root}/Entropía` : 'Sin elegir']] : [],
+      actions: state.settings.mcp ? [['mcp-sync', 'Sincronizar'], ['settings', 'Configurar']] : [['settings', 'Activar']],
+    },
+    {
+      id: 'ia', name: 'Modelos de IA', st: state.settings.ai && ai.keys.length ? 'ok' : 'off',
+      sub: ai.keys.length ? [...new Set(ai.keys.map((k) => providerName(k.provider, true)))].join(', ') : 'Sin claves',
+      rows: ai.keys.length ? [['Claves', String(ai.keys.length)], ['Modelo', currentPick(ai)?.model || '—'], ['Pestaña IA', state.settings.ai ? 'Visible' : 'Oculta']] : [],
+      actions: [['settings', 'Configurar']],
+    },
+    {
+      id: 'noticias', name: 'Noticias', st: srcOn.length && cfg.topics.length ? (panelCache.news.error ? 'warn' : 'ok') : 'off',
+      sub: panelCache.news.error || (srcOn.length ? srcOn.map((k) => NEWS_SOURCES[k]).join(' y ') : 'Sin fuentes'),
+      rows: [['Temas', cfg.topics.join(', ') || '—'], ['Titulares', String(cfg.count)], ['Actualizado', panelCache.news.at ? relTime(panelCache.news.at) : 'Nunca']],
+      actions: [['panel-news-cfg', 'Configurar']],
+    },
+    {
+      id: 'avisos', name: 'Avisos', st: state.settings.reminder || state.settings.closeReminder ? (perm === 'denied' ? 'warn' : 'ok') : 'off',
+      sub: perm === 'denied' ? 'Bloqueados en el navegador' : state.settings.reminder ? `Recordatorio a las ${state.settings.reminder}` : 'Sin recordatorio',
+      rows: [['Recordatorio', state.settings.reminder || '—'], ['Cierre del día', state.settings.closeReminder || '—'], ['Permiso', { granted: 'Concedido', denied: 'Bloqueado', default: 'Sin pedir', unsupported: 'No disponible' }[perm]]],
+      actions: [['settings', 'Configurar']],
+    },
+  ];
+  return list;
+}
+
+function heatGrid(heat, weeks, cls = '') {
+  const start = addDays(mondayOf(today), -(weeks - 1) * 7);
+  let cells = '';
+  for (let i = 0; i < weeks * 7; i++) {
+    const d = addDays(start, i);
+    cells += d > today ? '<i class="future"></i>' : `<i class="h${heatLevel(heat[d] || 0)}" title="${esc(shortDate(d))}: ${heat[d] || 0}"></i>`;
+  }
+  return `<div class="pheat ${cls}" style="--w:${weeks}" role="img" aria-label="Commits por día de las últimas ${weeks} semanas">${cells}</div>`;
+}
+
+function spark(values) {
+  const max = Math.max(1, ...values);
+  return `<span class="spark" aria-hidden="true">${values.map((v, i) => `<i style="height:${v ? Math.max(3, Math.round((v / max) * 28)) : 2}px" class="${i >= values.length - 4 ? 'now' : ''}${v ? '' : ' zero'}"></i>`).join('')}</span>`;
+}
+
+function panelCardHtml(id) {
+  const href = `#panel/${id}`;
+  if (id === 'github') {
+    const g = panelCache.github;
+    const s = repoStats(g.repos || [], today);
+    const top = s.repos[0];
+    const body = !ghReady() ? '<span class="pc-empty">Pon tu usuario o un token para ver tus repos.</span>'
+      : !g.repos ? `<span class="pc-empty">${ui.panelGhBusy ? 'Trayendo repos…' : esc(g.error || 'Aún sin datos.')}</span>`
+        : `<span class="pc-big"><b class="amber num">${s.week}</b><span>${s.week === 1 ? 'commit' : 'commits'} esta semana${s.active ? ` en ${s.active} ${s.active === 1 ? 'repo' : 'repos'}` : ''}</span></span>
+          ${heatGrid(s.heat, 4, 'strip')}
+          ${top ? `<span class="pc-line">${esc(top.name)} <span class="muted">· ${top.week} commits · ${esc(relTime(top.pushedAt))}</span></span>` : ''}`;
+    return `<a class="pcard wide" href="${href}"><span class="pc-k"><span>GitHub</span><span>7 días</span></span>${body}</a>`;
+  }
+  if (id === 'agentes') {
+    if (!remoteOn(remote)) return `<a class="pcard" href="${href}"><span class="pc-k"><span>Agentes</span></span><span class="pc-empty">Conecta el servidor para ver Claude Code y Codex.</span></a>`;
+    const a = agentStats(remote.sessions, { today });
+    const act = a.active;
+    return `<a class="pcard ${act ? 'live' : ''}" href="${href}">
+      <span class="pc-k"><span>${act ? '<span class="pulse" aria-hidden="true"></span>' : ''}Agentes</span></span>
+      <span class="pc-num num">${shortTokens(a.tokens)}</span>
+      <span class="pc-sub">tokens hoy · ${a.count} ${a.count === 1 ? 'sesión' : 'sesiones'}</span>
+      <span class="pc-line">${act ? `${esc(TOOL_NAMES[act.tool] || act.tool)} en ${esc(sessionWhere(act))}, ${sessionMins(act)} min` : a.count ? `${shortMinutes(a.minutes)} de trabajo` : 'Sin sesiones hoy'}</span>
+    </a>`;
+  }
+  if (id === 'conexiones') {
+    const list = connections();
+    const on = list.filter((c) => c.st !== 'off').length;
+    const warn = list.find((c) => c.st === 'warn');
+    return `<a class="pcard" href="${href}">
+      <span class="pc-k"><span>Conexiones</span></span>
+      <span class="pc-num num">${on}<small>/${list.length}</small></span>
+      <span class="pc-dots">${list.map((c) => statusDotP(c.st)).join('')}</span>
+      <span class="pc-line ${warn ? 'amber' : ''}">${warn ? `${esc(warn.name)}: revisar` : 'Todo en orden'}</span>
+    </a>`;
+  }
+  if (id === 'noticias') {
+    const cfg = panelConfig(state.settings).news;
+    const items = panelCache.news.items || [];
+    return `<a class="pcard wide" href="${href}">
+      <span class="pc-k"><span>Noticias · ${esc(cfg.topics.join(', ') || 'sin temas')}</span><span>${items.length || ''}</span></span>
+      ${items.length ? items.slice(0, 2).map((n, i) => `<span class="pc-news ${i ? 'second' : ''}">${esc(n.title)}</span>`).join('')
+        : `<span class="pc-empty">${ui.panelNewsBusy ? 'Buscando titulares…' : esc(panelCache.news.error || 'Elige temas y fuentes.')}</span>`}
+    </a>`;
+  }
+  if (id === 'finanzas') {
+    const sum = periodSummary(state, `${today.slice(0, 7)}-01`, today);
+    return `<a class="pcard wide" href="#finanzas">
+      <span class="pc-k"><span>Finanzas · ${esc(MONTHS[Number(today.slice(5, 7)) - 1])}</span></span>
+      <span class="pc-big"><b class="num ${sum.balance < 0 ? 'neg' : ''}">${esc(fmtMoney(sum.balance))}</b><span>de balance</span></span>
+      <span class="pc-line muted">Ingresos ${esc(fmtMoney(sum.ingresos))} · Gastos ${esc(fmtMoney(sum.gastos))}</span>
+    </a>`;
+  }
+  return '';
+}
+
+function sessionWhere(s) {
+  return projectById(s.projectId)?.name || s.projectName || (s.repo ? s.repo.split('/').pop() : null) || (s.cwd ? s.cwd.split(/[\\/]/).pop() : 'sesión libre');
+}
+
+function panelGithub() {
+  const g = panelCache.github;
+  const s = repoStats(g.repos || [], today);
+  if (!ghReady()) {
+    return `
+    <section class="card stack">
+      <p>Pon tu usuario de GitHub para ver tus repos públicos con más actividad. Para los privados, guarda un token de solo lectura en Ajustes → GitHub.</p>
+      <form data-form="panel-gh-user" class="stack">
+        <input name="user" class="input" placeholder="Tu usuario de GitHub" aria-label="Usuario de GitHub" autocomplete="off" autocapitalize="off" spellcheck="false" required>
+        <button type="submit" class="btn primary block">Ver mis repos</button>
+      </form>
+      <button type="button" class="link-btn" data-act="settings">Poner un token</button>
+    </section>`;
+  }
+  const head = `<p class="small muted p-meta">${ghWho() ? `@${esc(ghWho())} · ` : ''}${ui.panelGhBusy ? 'Actualizando…' : g.at ? `Actualizado ${esc(relTime(g.at))}` : ''}${g.error ? ` · ${esc(g.error)}` : ''}</p>`;
+  if (!g.repos) return `${head}<p class="hint">${ui.panelGhBusy ? 'Trayendo tus repos…' : 'Aún sin datos.'}</p>`;
+  return `
+    ${head}
+    <div class="kpis">${kpi(s.week, 'commits en 7 días', true)}${kpi(s.active, s.active === 1 ? 'repo activo' : 'repos activos')}${kpi(s.total, 'en 12 semanas')}</div>
+    <section class="card">${heatGrid(s.heat, 12)}</section>
+    <div class="row-between"><h2 class="section-title">Repos recientes</h2><span class="small muted">por commits de la semana</span></div>
+    <div class="stack tight">${s.repos.length ? s.repos.map((r) => `
+      <a class="card prow" href="${esc(r.url)}" target="_blank" rel="noopener noreferrer">
+        <span class="pr-main"><span class="pr-name">${esc(r.name)}</span>
+          <span class="small muted">${[r.private ? 'Privado' : 'Público', r.language, relTime(r.pushedAt)].filter(Boolean).map(esc).join(' · ')}</span></span>
+        ${spark(r.spark)}
+        <span class="pr-n"><b class="num">${r.week}</b><span class="small muted">${r.week === 1 ? 'commit' : 'commits'}</span></span>
+      </a>`).join('') : '<p class="hint">Ningún repo con commits tuyos en las últimas 12 semanas.</p>'}</div>
+    ${!gh.token ? '<p class="hint">Sin token solo se ven los repos públicos.</p>' : ''}`;
+}
+
+function panelAgentes() {
+  if (!remoteOn(remote)) {
+    return `<section class="card stack"><p>Las sesiones de Claude Code y Codex llegan a través del servidor de Entropía: proyecto, duración, tokens y lo último que hicieron.</p>
+      <button type="button" class="btn primary" data-act="settings">Conectar el servidor</button></section>`;
+  }
+  const days = ui.panelAgentDays;
+  const a = agentStats(remote.sessions, { today, days });
+  const f = ui.panelAgentFilter;
+  const list = a.list.filter((s) => f === 'todas' || (f === 'libres' ? !s.projectId : !!s.projectId));
+  const act = a.active;
+  const tools = Object.entries(a.byTool).sort((x, y) => y[1] - x[1]);
+  const chip = (attr, v, label, cur) => `<button type="button" class="chip" data-act="${attr}" data-v="${v}" aria-pressed="${cur === v}">${label}</button>`;
+  return `
+    <p class="small muted p-meta">${ui.remoteBusy ? 'Actualizando…' : remote.at ? `Actualizado ${esc(relTime(remote.at))}` : ''}${remote.error ? ` · ${esc(remote.error)}` : ''}</p>
+    <div class="chips">${chip('panel-agent-days', '1', 'Hoy', String(days))}${chip('panel-agent-days', '7', '7 días', String(days))}</div>
+    <div class="kpis">${kpi(a.count, a.count === 1 ? 'sesión' : 'sesiones')}${kpi(shortTokens(a.tokens), 'tokens', true)}${kpi(shortMinutes(a.minutes), 'de trabajo')}</div>
+    ${act ? `
+    <section class="card live-card">
+      <div class="live-k"><span class="pulse" aria-hidden="true"></span>En curso</div>
+      <div class="live-t">${esc(TOOL_NAMES[act.tool] || act.tool)} · ${esc(sessionWhere(act))}</div>
+      ${act.branch || act.model ? `<div class="small live-s">${[act.branch ? `Rama ${act.branch}` : null, act.model].filter(Boolean).map(esc).join(' · ')}</div>` : ''}
+      <div class="live-n"><span><b>${sessionMins(act)} min</b> duración</span><span><b>${shortTokens(tokensOf(act))}</b> tokens</span>${act.turns ? `<span><b>${act.turns}</b> turnos</span>` : ''}</div>
+      ${act.title ? `<div class="small live-s">«${esc(act.title)}»</div>` : ''}
+    </section>` : ''}
+    ${tools.length > 0 && a.tokens ? `
+    <section class="card">
+      <div class="row-between small muted"><span>Tokens por agente</span><span>${shortTokens(a.tokens)}</span></div>
+      <div class="tbar" aria-hidden="true">${tools.map(([t, n], i) => `<i class="t${i}" style="width:${((n / a.tokens) * 100).toFixed(1)}%"></i>`).join('')}</div>
+      <div class="tlegend small muted">${tools.map(([t, n], i) => `<span><i class="t${i}"></i>${esc(TOOL_NAMES[t] || t)} ${shortTokens(n)}</span>`).join('')}</div>
+    </section>` : ''}
+    <div class="chips">${chip('panel-agent-filter', 'todas', 'Todas', f)}${chip('panel-agent-filter', 'proyecto', 'De proyecto', f)}${chip('panel-agent-filter', 'libres', 'Libres', f)}</div>
+    <div class="stack tight">${list.length ? list.map((s) => `
+      <div class="card srow">
+        <span class="tool ${s.tool === 'codex' ? 'cx' : 'cc'}" aria-hidden="true">${s.tool === 'codex' ? 'CX' : 'CC'}</span>
+        <span class="pr-main"><span class="pr-name">${s.projectId ? esc(sessionWhere(s)) : 'Sesión libre'}</span>
+          <span class="small muted">${[TOOL_NAMES[s.tool] || s.tool, s.projectId ? 'Proyecto' : sessionWhere(s), relTime(s.started)].filter(Boolean).map(esc).join(' · ')}${isActive(s) ? ' · <span class="amber">abierta</span>' : ''}</span></span>
+        <span class="pr-n"><b class="num">${shortTokens(tokensOf(s))}</b><span class="small muted">${sessionMins(s) ? shortMinutes(sessionMins(s)) : ''}</span></span>
+      </div>`).join('') : `<p class="hint">${days === 1 ? 'Hoy no hay sesiones' : 'No hay sesiones en estos días'}${f !== 'todas' ? ' de este tipo' : ''}.</p>`}</div>
+    <button type="button" class="btn block" data-act="open-sessions">Mensajes para la próxima sesión</button>`;
+}
+
+function panelConexiones() {
+  const list = connections();
+  const n = (st) => list.filter((c) => c.st === st).length;
+  return `
+    <div class="kpis">${kpi(n('ok'), n('ok') === 1 ? 'activa' : 'activas', true)}${kpi(n('warn'), 'con aviso')}${kpi(n('off'), n('off') === 1 ? 'apagada' : 'apagadas')}</div>
+    <div class="stack tight">${list.map((c) => `
+      <details class="card conn ${c.st}" ${ui.panelConnOpen === c.id ? 'open' : ''} data-conn="${c.id}">
+        <summary>${statusDotP(c.st)}<span class="pr-main"><span class="pr-name">${esc(c.name)}</span><span class="small muted">${esc(c.sub)}</span></span>
+          <span class="cstate ${c.st}">${ST_LABEL[c.st]}</span>${icons.chev}</summary>
+        <div class="conn-body">
+          ${c.rows.map(([k, v]) => `<div class="kv"><span class="muted">${esc(k)}</span><span>${esc(v)}</span></div>`).join('')}
+          <div class="row">${c.actions.map(([act, label], i) => `<button type="button" class="btn ${i ? 'ghost' : ''} sm" data-act="${act}">${esc(label)}</button>`).join('')}</div>
+        </div>
+      </details>`).join('')}</div>`;
+}
+
+function panelNoticias() {
+  const cfg = panelConfig(state.settings).news;
+  const n = panelCache.news;
+  const items = (n.items || []).filter((it) => !ui.panelTopic || it.topic === ui.panelTopic);
+  const src = (it) => NEWS_SOURCES[it.source] || it.source;
+  return `
+    <div class="row-between">
+      <p class="small muted p-meta">${ui.panelNewsBusy ? 'Buscando…' : n.at ? `Actualizado ${esc(relTime(n.at))}` : ''}${n.error ? ` · ${esc(n.error)}` : ''}</p>
+      <button type="button" class="btn sm ghost" data-act="panel-news-cfg">${icons.gear}Configurar</button>
+    </div>
+    ${cfg.topics.length > 1 ? `<div class="chips">
+      <button type="button" class="chip" data-act="panel-topic" data-v="" aria-pressed="${!ui.panelTopic}">Todos</button>
+      ${cfg.topics.map((t) => `<button type="button" class="chip" data-act="panel-topic" data-v="${esc(t)}" aria-pressed="${ui.panelTopic === t}">${esc(t)}</button>`).join('')}
+    </div>` : ''}
+    <div class="stack tight">${items.length ? items.map((it) => `
+      <a class="card nrow" href="${esc(it.url)}" target="_blank" rel="noopener noreferrer">
+        <span class="small"><span class="amber">${esc(it.topic)}</span> <span class="muted">${esc(src(it))} · ${esc(relTime(it.at))}${it.score ? ` · ${it.score} ${it.source === 'hn' ? 'puntos' : 'reacciones'}` : ''}</span></span>
+        <span class="n-t">${esc(it.title)}</span>
+        ${it.desc ? `<span class="small muted">${esc(it.desc)}</span>` : ''}
+      </a>`).join('') : `<p class="hint">${ui.panelNewsBusy ? 'Buscando titulares…' : n.error ? 'No se han podido traer noticias. Prueba con «Actualizar» en un rato.' : cfg.topics.length ? 'Nada nuevo en estos temas en los últimos 3 días.' : 'Añade algún tema en Configurar.'}</p>`}</div>
+    <button type="button" class="btn block ghost" data-act="panel-news-refresh" ${ui.panelNewsBusy ? 'disabled' : ''}>${icons.refresh}Actualizar</button>`;
+}
+
+function viewPanel() {
+  const sec = panelSec();
+  const cfg = panelConfig(state.settings);
+  const from = ui.panelShown;
+  ui.panelShown = sec || 'home';
+  if (sec) {
+    const body = { github: panelGithub, agentes: panelAgentes, conexiones: panelConexiones, noticias: panelNoticias }[sec];
+    if (!body) { location.hash = '#finanzas'; return ''; }
+    const refresh = { github: ghReady() && 'panel-gh-refresh', agentes: remoteOn(remote) && 'remote-sync', noticias: 'panel-news-refresh' }[sec];
+    return `
+    <main class="screen panel">
+      <header class="head p-head">
+        <a href="#panel" class="icon-btn" aria-label="Volver al panel">${icons.left}</a>
+        <h1>${CARD_NAMES[sec]}</h1>
+        ${refresh ? `<button type="button" class="icon-btn" data-act="${refresh}" aria-label="Actualizar">${icons.refresh}</button>` : '<span></span>'}
+      </header>
+      <div class="stack ${from === sec ? '' : 'p-zoom'}">${body()}</div>
+    </main>
+    ${nav('panel')}`;
+  }
+  const cards = cfg.order.filter((c) => !cfg.hidden.includes(c));
+  return `
+  <main class="screen panel">
+    <header class="head">
+      <div>
+        <div class="kicker">${esc(capitalize(longDate(today)))}</div>
+        <h1>Panel</h1>
+      </div>
+      <div class="head-actions">
+        <button type="button" class="icon-btn" data-act="settings" aria-label="Ajustes">${icons.gear}</button>
+      </div>
+    </header>
+    <div class="pgrid ${from && from !== 'home' ? 'p-back' : ''}">${cards.map(panelCardHtml).join('')}</div>
+    ${cards.length ? '' : '<p class="hint">No hay tarjetas a la vista.</p>'}
+    <button type="button" class="link-btn p-order" data-act="panel-cards">Ordenar y elegir tarjetas</button>
+  </main>
+  ${nav('panel')}`;
+}
+
+function setPanel(patch) {
+  const cur = panelConfig(state.settings);
+  commit({ ...state, settings: { ...state.settings, panel: { order: cur.order, hidden: cur.hidden, news: cur.news, ...patch } } });
+}
+
+function sheetPanelCards() {
+  const cfg = panelConfig(state.settings);
+  return `
+  <h2 id="sheet-title">Tarjetas del panel</h2>
+  <p class="hint">Elige cuáles ves y en qué orden.</p>
+  <div class="stack tight">${cfg.order.map((c, i) => `
+    <div class="setting">
+      <div style="font-weight:600">${CARD_NAMES[c]}</div>
+      <div class="row">
+        <button type="button" class="icon-btn sm" data-act="panel-card-move" data-id="${c}" data-d="-1" aria-label="Subir ${CARD_NAMES[c]}" ${i ? '' : 'disabled'}>${icons.up}</button>
+        <button type="button" class="icon-btn sm" data-act="panel-card-move" data-id="${c}" data-d="1" aria-label="Bajar ${CARD_NAMES[c]}" ${i < cfg.order.length - 1 ? '' : 'disabled'}>${icons.down}</button>
+        <button type="button" class="switch" role="switch" aria-checked="${!cfg.hidden.includes(c)}" aria-label="Mostrar ${CARD_NAMES[c]}" data-act="panel-card-toggle" data-id="${c}"><span></span></button>
+      </div>
+    </div>`).join('')}</div>
+  <button type="button" class="btn block" data-act="close-sheet">Listo</button>`;
+}
+
+function sheetPanelNews() {
+  const cfg = panelConfig(state.settings).news;
+  return `
+  <h2 id="sheet-title">Noticias</h2>
+  <h3 class="section-title">Temas</h3>
+  <div class="chips">${cfg.topics.map((t) => `<button type="button" class="chip" data-act="panel-topic-del" data-v="${esc(t)}" aria-label="Quitar ${esc(t)}">${esc(t)} ${icons.close}</button>`).join('') || '<span class="hint">Ningún tema.</span>'}</div>
+  ${cfg.topics.length < TOPIC_MAX ? `<form data-form="panel-topic" class="stack" style="margin-top:12px">
+    <input name="topic" class="input" maxlength="40" placeholder="Por ejemplo: Rust, startups, LLM" aria-label="Nuevo tema" autocomplete="off" required>
+    <button type="submit" class="btn block">Añadir tema</button>
+  </form>` : ''}
+  <p class="hint">Las fuentes están en inglés, así que los temas en inglés encuentran más.</p>
+  <h3 class="section-title" style="margin-top:20px">Fuentes</h3>
+  ${Object.entries(NEWS_SOURCES).map(([k, name]) => `
+    <div class="setting"><div style="font-weight:600">${name}</div>
+      <button type="button" class="switch" role="switch" aria-checked="${!!cfg.sources[k]}" aria-label="${name}" data-act="panel-src" data-id="${k}"><span></span></button></div>`).join('')}
+  <h3 class="section-title" style="margin-top:20px">Titulares</h3>
+  <div class="chips">${[4, 8, 12, 20].map((n) => `<button type="button" class="chip" data-act="panel-news-count" data-v="${n}" aria-pressed="${cfg.count === n}">${n}</button>`).join('')}</div>
+  <button type="button" class="btn primary block" style="margin-top:20px" data-act="close-sheet">Listo</button>`;
+}
+
+const panelActions = {
+  'panel-gh-refresh': () => runPanelGithub({ quiet: false }),
+  'panel-news-refresh': () => runPanelNews({ quiet: false }),
+  'panel-news-cfg': () => openSheet({ type: 'panel-news' }),
+  'panel-cards': () => openSheet({ type: 'panel-cards' }),
+  'panel-agent-days': (el) => { ui.panelAgentDays = Number(el.dataset.v) || 1; render(); },
+  'panel-agent-filter': (el) => { ui.panelAgentFilter = el.dataset.v; render(); },
+  'panel-topic': (el) => { ui.panelTopic = el.dataset.v || null; render(); },
+  'panel-card-toggle': (el) => {
+    const cfg = panelConfig(state.settings);
+    const id = el.dataset.id;
+    setPanel({ hidden: cfg.hidden.includes(id) ? cfg.hidden.filter((c) => c !== id) : [...cfg.hidden, id] });
+    renderSheet();
+  },
+  'panel-card-move': (el) => {
+    const order = [...panelConfig(state.settings).order];
+    const i = order.indexOf(el.dataset.id);
+    const j = i + Number(el.dataset.d);
+    if (i < 0 || j < 0 || j >= order.length) return;
+    [order[i], order[j]] = [order[j], order[i]];
+    setPanel({ order });
+    renderSheet();
+  },
+  'panel-topic-del': (el) => {
+    const news = panelConfig(state.settings).news;
+    if (ui.panelTopic === el.dataset.v) ui.panelTopic = null;
+    setPanel({ news: { ...news, topics: news.topics.filter((t) => t !== el.dataset.v) } });
+    renderSheet();
+    runPanelNews();
+  },
+  'panel-src': (el) => {
+    const news = panelConfig(state.settings).news;
+    setPanel({ news: { ...news, sources: { ...news.sources, [el.dataset.id]: !news.sources[el.dataset.id] } } });
+    renderSheet();
+    runPanelNews();
+  },
+  'panel-news-count': (el) => {
+    const news = panelConfig(state.settings).news;
+    setPanel({ news: { ...news, count: Number(el.dataset.v) } });
+    renderSheet();
+    runPanelNews();
+  },
+};
+
+const panelForms = {
+  'panel-gh-user': (f) => {
+    const user = cleanGhUser(f.elements.user.value);
+    if (!user) { toast('Ese usuario de GitHub no parece válido.'); return; }
+    panelCache = { ...panelCache, ghUser: user, github: {} };
+    savePanelCache(panelCache);
+    render();
+    runPanelGithub({ quiet: false });
+  },
+  'panel-topic': (f) => {
+    const t = f.elements.topic.value.trim().slice(0, 40);
+    if (!t) return;
+    const news = panelConfig(state.settings).news;
+    if (news.topics.some((x) => x.toLowerCase() === t.toLowerCase())) { toast('Ese tema ya está.'); return; }
+    setPanel({ news: { ...news, topics: [...news.topics, t].slice(0, TOPIC_MAX) } });
+    renderSheet();
+    runPanelNews();
+  },
+};
+
 // ——— Render principal ———
 function render() {
   document.documentElement.dataset.theme = state.settings.theme === 'light' ? 'light' : 'dark';
@@ -2920,20 +3376,21 @@ function render() {
   const r = route();
   const chatFocused = document.activeElement?.id === 'ai-input';
   const y = window.scrollY;
-  const views = { mapa: viewMapa, proyectos: viewProyectos, semana: viewSemana, finanzas: viewFinanzas, ia: viewIa, hoy: viewHoy };
+  const views = { mapa: viewMapa, proyectos: viewProyectos, semana: viewSemana, finanzas: viewFinanzas, ia: viewIa, hoy: viewHoy, panel: viewPanel };
   if (r === 'hoy' && ui.hoyDay === today) document.documentElement.dataset.mode = hoyMode();
   else delete document.documentElement.dataset.mode;
   app.innerHTML = views[r]();
   // El selector de modo se desliza desde el modo anterior.
   const modes = app.querySelector('.modes[data-to]');
   if (modes && modes.style.getPropertyValue('--i') !== modes.dataset.to) requestAnimationFrame(() => requestAnimationFrame(() => modes.style.setProperty('--i', modes.dataset.to)));
-  const titles = { hoy: 'Hoy', mapa: 'Mapa', proyectos: 'Proyectos', semana: 'Semana', finanzas: 'Finanzas', ia: 'IA' };
+  const titles = { hoy: 'Hoy', mapa: 'Mapa', proyectos: 'Proyectos', semana: 'Semana', finanzas: 'Finanzas', ia: 'IA', panel: 'Panel' };
   document.title = `${titles[r]} · Entropía`;
   if (r === 'ia') ui.aiUnread = false;
   updateAiDock();
   persistDraft();
   if (r === 'ia') { afterIaRender(chatFocused, y); if (!ui.aiMaintaining && ai.keys.length && Date.now() - ui.aiMaintainedAt > 10 * 60e3) { ui.aiMaintainedAt = Date.now(); setTimeout(maintainModels, 400); } }
   if (ui.sheet) renderSheet();
+  if (r === 'panel') setTimeout(maybePanel, 0);
 }
 
 // ——— Acciones ———
@@ -3211,9 +3668,11 @@ const actions = {
   },
   'onb-finish': () => finishOnboarding(null),
   ...aiActions,
+  ...panelActions,
 };
 
 const forms = {
+  ...panelForms,
   remote: (f) => {
     const url = cleanUrl(f.elements.url.value);
     const token = f.elements.token.value.trim();
@@ -3551,7 +4010,10 @@ document.addEventListener('contextmenu', (e) => { if (e.target.closest('[data-pr
 
 // Cambiar de pantalla no corta la grabación ni la respuesta: siguen en la barra flotante.
 window.addEventListener('hashchange', () => { closeSheet(); render(); window.scrollTo(0, 0); });
-document.addEventListener('toggle', (e) => { if (e.target.matches?.('[data-usage]')) ui.aiUsageOpen = e.target.open; }, true);
+document.addEventListener('toggle', (e) => {
+  if (e.target.matches?.('[data-usage]')) ui.aiUsageOpen = e.target.open;
+  if (e.target.matches?.('[data-conn]')) { if (e.target.open) ui.panelConnOpen = e.target.dataset.conn; else if (ui.panelConnOpen === e.target.dataset.conn) ui.panelConnOpen = null; }
+}, true);
 window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); ui.installEvent = e; });
 window.addEventListener('storage', (e) => {
   if (e.key === 'entropia:v1') { state = load(); render(); }
@@ -3598,7 +4060,7 @@ function tick() {
   }
 }
 setInterval(tick, 30e3);
-document.addEventListener('visibilitychange', () => { if (!document.hidden) { tick(); syncBridge(); runRemoteSync(); maybeGithub(); } });
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { tick(); syncBridge(); runRemoteSync(); maybeGithub(); maybePanel(); } });
 
 if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
   navigator.serviceWorker.register('sw.js').catch(() => { /* sin modo offline */ });
