@@ -167,3 +167,24 @@ test('fetchRepoDetail aguanta lo que falle', async () => {
   assert.deepEqual(d.runs, []);
   assert.equal(d.weeks, null);
 });
+
+test('botón «Conectar con GitHub»: guardar, caducar, volver y quitar', async () => {
+  const { connectedGithub, disconnectedGithub, needsRefresh, readGithubReturn, installUrl } = await import('../js/github.js');
+  const now = Date.parse('2026-12-18T12:00:00Z');
+  const gh = connectedGithub({ token: 'viejo', synced: { p: 'x' } }, { token: 'ghu', refresh: 'ghr', expires: '2026-12-18T12:03:00Z', login: 'carl' });
+  assert.equal(gh.via, 'app');
+  assert.deepEqual(gh.synced, { p: 'x' });
+  assert.equal(needsRefresh(gh, now), true, 'caduca en menos de 5 minutos');
+  assert.equal(needsRefresh({ ...gh, expires: '2026-12-18T20:00:00Z' }, now), false);
+  assert.equal(needsRefresh({ token: 'ghp', via: '' }, now), false, 'un token a mano no se renueva');
+  const off = disconnectedGithub(gh);
+  assert.equal(off.token, '');
+  assert.equal(off.via, '');
+  assert.deepEqual(off.synced, { p: 'x' });
+  const r = readGithubReturn('https://a.test/entropia/?github=t_1#ajustes');
+  assert.equal(r.ticket, 't_1');
+  assert.equal(r.clean, 'https://a.test/entropia/#ajustes');
+  assert.equal(readGithubReturn('https://a.test/entropia/?installation_id=5&setup_action=install').installed, true);
+  assert.equal(readGithubReturn('https://a.test/entropia/'), null);
+  assert.equal(installUrl('entropia-app'), 'https://github.com/apps/entropia-app/installations/new');
+});

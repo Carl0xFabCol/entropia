@@ -151,14 +151,34 @@ En el repositorio: Settings → Secrets and variables → Actions → pestaña *
 | `GOOGLE_CLIENT_ID` | El ID de cliente |
 | `GOOGLE_CLIENT_SECRET` | El secreto del cliente |
 
-### 5. GitHub
+### 5. GitHub (entrar y «Conectar con GitHub»)
 
-GitHub → Settings → Developer settings → OAuth Apps → New OAuth App. «Homepage URL»: la dirección de la app. «Authorization callback URL»: `https://<tu-servidor>/auth/oauth/github/callback`. Genera un client secret.
+Una sola **GitHub App** sirve para las dos cosas: entrar en Entropía con GitHub y el botón «Conectar con GitHub» de Ajustes, que trae tus repos (también privados) sin pegar ningún token. Con una GitHub App eliges qué repos compartir y los permisos son de solo lectura. (Una OAuth App también funciona, pero pide acceso completo a todos tus repos.)
+
+GitHub → Settings → Developer settings → GitHub Apps → **New GitHub App**:
+
+| Campo | Valor |
+| --- | --- |
+| GitHub App name | `Entropía` (si está cogido, `Entropia-<tu usuario>`) |
+| Homepage URL | la dirección de la app, p. ej. `https://carl0xfabcol.github.io/entropia/` |
+| Callback URL | `https://<tu-servidor>/auth/oauth/github/callback` |
+| Expire user authorization tokens | marcado (la app los renueva sola) |
+| Request user authorization (OAuth) during installation | sin marcar |
+| Setup URL | la dirección de la app, con «Redirect on update» marcado |
+| Webhook → Active | sin marcar |
+| Repository permissions | Contents, Pull requests, Issues, Actions: **Read-only** (Metadata se pone sola) |
+| Account permissions | Email addresses: **Read-only** (para entrar con GitHub) |
+| Where can this GitHub App be installed? | Only on this account (o Any account si otros usarán Entropía) |
+
+Después: «Generate a new client secret» y apunta el Client ID (empieza por `Iv`). El nombre corto de la app es lo que sale en su dirección, `github.com/apps/<nombre-corto>`.
 
 | Secreto | Valor |
 | --- | --- |
 | `GH_OAUTH_CLIENT_ID` | El Client ID (GitHub no deja secretos que empiecen por `GITHUB_`; el workflow lo pasa al Worker como `GITHUB_CLIENT_ID`) |
 | `GH_OAUTH_CLIENT_SECRET` | El client secret |
+| `GH_APP_SLUG` | El nombre corto de la app, para el enlace «Elegir qué repos ve Entropía» |
+
+Al conectar por primera vez, la app te lleva a instalar la GitHub App en tu cuenta y elegir los repos; luego vuelve sola. Los cambios de repos se hacen con el mismo enlace.
 
 ### 6. Opcional
 
