@@ -3102,7 +3102,7 @@ function githubHistory() {
   const loose = unlinkedRepos(state, linked).slice(0, 8);
   const scan = ui.ghScan;
   let body;
-  if (!gh.token) body = '<p class="hint">Para traer el historial hace falta un token (arriba). GitHub no deja consultarlo sin él.</p>';
+  if (!gh.token) body = '<p class="hint">Para traer el historial hace falta conectar GitHub (arriba). GitHub no deja consultarlo sin eso.</p>';
   else if (scan === 'busy') body = '<p class="hint">Mirando en qué años tienes actividad…</p>';
   else if (scan?.years) {
     body = scan.years.length ? `
