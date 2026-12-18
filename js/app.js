@@ -1,10 +1,11 @@
 import {
   todayKey, toKey, addDays, weekday, fromKey, longDate, shortDate, capitalize, daysInMonth,
-  MONTHS, WEEKDAY_INITIALS,
+  MONTHS, WEEKDAYS, WEEKDAY_INITIALS,
 } from './dates.js';
 import {
   PALETTES, GOAL_COLORS, dayStats, level, canEdit, yearStats, daySummary, progress, toCSV, daysOn,
   VIDA, PROYECTOS, winsOn, winDays, projectLastActivity, daysSince, weekSummary, STALE_DAYS,
+  DAY_MODES, modeConfig, modeAt, toMin, pickNext, laterItems,
 } from './logic.js';
 import {
   load, save, clear, normalize, emptyState, uid, setLog, upsertGoal, deleteGoal, upsertItem,
@@ -31,6 +32,10 @@ let state = load();
 let today = todayKey();
 const ui = {
   hoyDay: today,
+  hoyManual: null, // { mode, base }: modo elegido a mano y el de la hora cuando se eligió
+  hoyShown: null,
+  hoyOpen: {},
+  hoyDir: null,
   mapYear: fromKey(today).getFullYear(),
   mapGoal: null,
   mapSel: today,
@@ -125,11 +130,11 @@ function cellClass(st, key, extra = '', filter = null) {
 }
 
 /** Campo de la nota del día. Se guarda mientras escribes, sin repintar la pantalla. */
-function noteField(key, label) {
+function noteField(key, label, hideLabel = false) {
   const v = state.notes?.[key] || '';
   return `
     <div class="field note-field">
-      <label for="note-${key}" class="section-title">${esc(label)}</label>
+      <label for="note-${key}" class="${hideLabel ? 'sr-only' : 'section-title'}">${esc(label)}</label>
       <textarea id="note-${key}" class="input note" data-note="${key}" maxlength="${NOTE_MAX}" rows="2"
         placeholder="¿Qué pasó? Una línea basta: por qué salió bien, o por qué no.">${esc(v)}</textarea>
     </div>`;
@@ -147,7 +152,7 @@ function itemMeta(it) {
   const goal = goalById(it.goalId);
   const proj = projectById(it.projectId);
   const kind = it.kind === 'habit' ? 'Hábito' : 'Evento';
-  return `${kind} · ${proj ? esc(proj.name) : goal ? esc(goal.name) : 'Sin objetivo'}`;
+  return `${it.time ? `${esc(it.time)} · ` : ''}${kind} · ${proj ? esc(proj.name) : goal ? esc(goal.name) : 'Sin objetivo'}`;
 }
 
 function scheduleText(it) {
@@ -185,24 +190,6 @@ function taskRow(it, key, value, editable) {
     : `<div class="task readonly ${done ? 'done' : ''}">${inner}</div>`;
 }
 
-function ring(st, celebrate) {
-  const c = 2 * Math.PI * 52;
-  const off = c * (1 - (st.kind === 'done' ? st.pct : 0));
-  const full = st.kind === 'done' && st.pct >= 1;
-  return `
-    <div class="ring ${full ? 'full' : ''} ${celebrate ? 'celebrate' : ''}">
-      <svg viewBox="0 0 120 120" role="img" aria-label="Cumplimiento: ${st.kind === 'rest' ? 'descanso' : pctText(st.pct)}">
-        <circle class="track" cx="60" cy="60" r="52" fill="none" stroke-width="10"/>
-        <circle class="bar" cx="60" cy="60" r="52" fill="none" stroke-width="10" stroke-linecap="round"
-          stroke-dasharray="${c.toFixed(1)}" stroke-dashoffset="${off.toFixed(1)}" ${off >= c - 0.1 ? 'opacity="0"' : ''}/>
-      </svg>
-      <div class="center">
-        <div class="pct num">${st.kind === 'rest' ? '—' : pctText(st.pct)}</div>
-        <div class="lbl">${st.kind === 'rest' ? (st.brk ? 'vacaciones' : 'descanso') : 'cumplido'}</div>
-      </div>
-    </div>`;
-}
-
 function nav(current) {
   const tab = (id, label, icon) =>
     `<a href="#${id}" ${current === id || (id === 'proyectos' && current === 'semana') ? 'aria-current="page"' : ''}>${icon}${label}</a>`;
@@ -237,6 +224,127 @@ function winRow(w, editable) {
 // ——— Hoy ———
 let celebrateKey = null;
 
+const MODE_INFO = {
+  planear: { label: 'Planear', icon: icons.sunrise },
+  hacer: { label: 'Hacer', icon: icons.sun },
+  cerrar: { label: 'Cerrar', icon: icons.moon },
+};
+// Qué secciones se ven desplegadas en cada modo (planear, hacer, cerrar). El orden nunca cambia.
+const SEC_OPEN = { avisos: [1, 0, 0], tareas: [1, 0, 1], movido: [0, 0, 1], nota: [0, 0, 1] };
+const nowMin = () => { const d = new Date(); return d.getHours() * 60 + d.getMinutes(); };
+const focusId = () => (state.settings.focus?.date === today ? state.settings.focus.id : null);
+
+/** El modo de Hoy: el de la hora, salvo que lo hayas cambiado a mano (dura hasta el siguiente cambio). */
+function hoyMode() {
+  const cfg = modeConfig(state.settings);
+  const auto = modeAt(nowMin(), cfg);
+  const m = ui.hoyManual;
+  if (!cfg.auto) return m?.mode || auto;
+  if (m && m.base === auto) return m.mode;
+  ui.hoyManual = null;
+  return auto;
+}
+
+function setHoyMode(mode) {
+  if (!DAY_MODES.includes(mode) || mode === hoyMode()) return;
+  const cfg = modeConfig(state.settings);
+  const auto = modeAt(nowMin(), cfg);
+  ui.hoyManual = cfg.auto && mode === auto ? null : { mode, base: auto };
+  render();
+  window.scrollTo(0, 0);
+}
+
+function whenDue(date) {
+  if (date < today) return `venció el ${shortDate(date)}`;
+  if (date === today) return 'vence hoy';
+  if (date === addDays(today, 1)) return 'vence mañana';
+  return `vence el ${WEEKDAYS[weekday(date)]}`;
+}
+
+/** Lo que no deberías olvidar hoy: lo próximo con hora, hitos que vencen y gastos sin apuntar. */
+function hoyAvisos(st) {
+  const out = [];
+  const now = nowMin();
+  const next = st.items
+    .filter((it) => toMin(it.time) != null && toMin(it.time) > now && progress(it, st.log[it.id]) < 1)
+    .sort((a, b) => toMin(a.time) - toMin(b.time))[0];
+  if (next) out.push({ t: `${next.name} a las ${next.time}`, m: next.kind === 'event' ? 'Evento' : 'Hábito', c: 'var(--amber)' });
+  const soon = addDays(today, 7);
+  (state.milestones || [])
+    .filter((m) => !m.done && m.date && m.date <= soon && !projectById(m.projectId)?.archived)
+    .sort((a, b) => a.date.localeCompare(b.date))
+    .slice(0, 3)
+    .forEach((m) => out.push({ t: `${m.name}: ${whenDue(m.date)}`, m: `Hito · ${projectById(m.projectId)?.name || 'Proyecto'}`, c: m.date < today ? '#FF8A75' : 'var(--amber-2)' }));
+  const gastos = (state.money || []).filter((m) => m.kind === 'gasto');
+  if (gastos.length) {
+    const last = gastos.reduce((a, m) => (m.date > a ? m.date : a), '');
+    if (last < addDays(today, -1)) out.push({ t: `Sin gastos apuntados desde el ${shortDate(last)}`, m: 'Finanzas', c: 'var(--amber-3)' });
+  }
+  return out;
+}
+
+function avisoRow(a) {
+  return `
+    <div class="win-row">
+      <span class="win-dot" style="background:${a.c};border-radius:2px" aria-hidden="true"></span>
+      <div class="body"><div class="name">${esc(a.t)}</div><div class="meta">${esc(a.m)}</div></div>
+    </div>`;
+}
+
+/** Sección plegable de Hoy: misma cabecera y mismo sitio en todos los modos. */
+function fold(k, title, summary, body, isOpen) {
+  return `
+    <section class="fold ${isOpen ? 'open' : ''}">
+      <button type="button" class="fold-head" data-act="hoy-sec" data-k="${k}" aria-expanded="${isOpen}">
+        <span class="t">${title}</span><span class="s">${esc(summary)}</span>${icons.chev}
+      </button>
+      ${isOpen ? `<div class="fold-body">${body}</div>` : ''}
+    </section>`;
+}
+
+/** Línea del día: de las 6 (o antes) a medianoche, con las tareas con hora y la hora actual. */
+function timeline(st) {
+  const cfg = modeConfig(state.settings);
+  const from = Math.min(360, Math.floor(toMin(cfg.planear) / 60) * 60);
+  const pos = (m) => `${Math.max(0, Math.min(100, ((m - from) / (1440 - from)) * 100)).toFixed(2)}%`;
+  const marks = st.items.filter((it) => toMin(it.time) != null).map((it) => {
+    const done = progress(it, st.log[it.id]) >= 1;
+    return `<div class="tl-mark ${done ? 'done' : ''}" style="left:${pos(toMin(it.time))}" title="${esc(it.name)}"><span class="num">${esc(it.time)}</span><i></i></div>`;
+  }).join('');
+  const hours = [];
+  for (let h = Math.ceil(from / 360) * 6; h <= 24; h += 6) hours.push(`<span style="left:${pos(h * 60)}">${h}</span>`);
+  return `
+    <div class="tl" aria-hidden="true">
+      <div class="tl-line"></div><div class="tl-past" style="width:${pos(nowMin())}"></div>
+      ${marks}<div class="tl-now" style="left:${pos(nowMin())}"></div>
+      <div class="tl-hours">${hours.join('')}</div>
+    </div>`;
+}
+
+function bigCheck(it, key, st) {
+  if (it.target) {
+    const v = st.log[it.id] || 0;
+    return `<button type="button" class="big-check qty" data-act="inc" data-id="${it.id}" data-day="${key}" data-press="${it.id}"
+      aria-label="Sumar 1 a ${esc(it.name)}: llevas ${v} de ${it.target}"><span class="num">${v}/${it.target}</span></button>`;
+  }
+  return `<button type="button" class="big-check" data-act="toggle" data-id="${it.id}" data-day="${key}" aria-label="Hecho: ${esc(it.name)}">${icons.check}</button>`;
+}
+
+function weeksStrip(weeks) {
+  const start = addDays(today, -weekday(today) - 7 * (weeks - 1));
+  let cells = '';
+  for (let i = 0; i < weeks * 7; i++) {
+    const k = addDays(start, i);
+    const s = dayStats(state, k, today);
+    cells += `<span class="${cellClass(s, k)}" title="${esc(shortDate(k))}: ${esc(statusText(s))}"></span>`;
+  }
+  return `
+    <div class="strip-wrap" aria-hidden="true">
+      <div class="strip-days"><div>L</div><div></div><div>X</div><div></div><div>V</div><div></div><div>D</div></div>
+      <div class="strip">${cells}</div>
+    </div>`;
+}
+
 function viewHoy() {
   const yesterday = addDays(today, -1);
   if (ui.hoyDay !== today && ui.hoyDay !== yesterday) ui.hoyDay = today;
@@ -247,85 +355,125 @@ function viewHoy() {
   const celebrate = celebrateKey === key;
   celebrateKey = null;
 
-  let tasks;
-  if (!state.items.some((i) => !i.archived)) {
-    tasks = `<div class="card empty"><p>Aún no tienes hábitos ni eventos. Empieza por uno pequeño.</p>
+  // Ayer se ve siempre como cierre del día.
+  const mode = isToday ? hoyMode() : 'cerrar';
+  const idx = DAY_MODES.indexOf(mode);
+  const prev = ui.hoyShown;
+  const changed = isToday && prev && prev !== mode;
+  if (changed) ui.hoyOpen = {};
+  const dir = ui.hoyDir || (DAY_MODES.indexOf(mode) > DAY_MODES.indexOf(prev) ? 'r' : 'l');
+  ui.hoyDir = null;
+  if (isToday) ui.hoyShown = mode;
+  const open = (k) => (k in ui.hoyOpen ? ui.hoyOpen[k] : !!SEC_OPEN[k][idx]);
+  const manual = isToday && (!!ui.hoyManual || !modeConfig(state.settings).auto);
+
+  const hasItems = state.items.some((i) => !i.archived);
+  const fid = focusId();
+  const focus = st.items.find((it) => it.id === fid);
+
+  // ——— Protagonista del modo ———
+  let hero;
+  if (!hasItems) {
+    hero = `<div class="card empty"><p>Aún no tienes hábitos ni eventos. Empieza por uno pequeño.</p>
       <button type="button" class="btn primary" data-act="new-item">Crear el primero</button></div>`;
   } else if (!st.items.length && st.brk) {
-    tasks = `<div class="card empty stack"><p>${esc(breakText(st.brk))} Tus hábitos descansan contigo; el mapa pinta estos días como vacaciones.</p>
+    hero = `<div class="card empty stack"><p>${esc(breakText(st.brk))} Tus hábitos descansan contigo; el mapa pinta estos días como vacaciones.</p>
       ${isToday ? `<button type="button" class="btn" data-act="end-break" data-id="${st.brk.id}">He vuelto: terminar vacaciones</button>` : ''}</div>`;
   } else if (!st.items.length) {
-    tasks = `<div class="card empty"><p>${isToday ? 'Hoy' : 'Ayer'} no había nada programado. Descansar también es parte del año.</p></div>`;
-  } else if (st.items.some((it) => it.projectId) && st.items.some((it) => !it.projectId)) {
-    // Con proyectos, lo personal y el trabajo se ven por separado.
-    const group = (title, list) => `<h3 class="group-title">${title}</h3>${list.map((it) => taskRow(it, key, st.log[it.id], true)).join('')}`;
+    hero = `<div class="card empty"><p>${isToday ? 'Hoy' : 'Ayer'} no había nada programado. Descansar también es parte del año.</p></div>`;
+  } else if (mode === 'planear') {
+    hero = `
+      <section class="card hero">
+        <div class="hero-k">${icons.star}Foco</div>
+        <div class="hero-t ${focus ? '' : 'muted'}">${focus ? esc(focus.name) : 'Elige el foco con la estrella'}</div>
+        ${timeline(st)}
+      </section>`;
+  } else if (mode === 'hacer') {
+    const next = pickNext(st.items, st.log, fid, nowMin());
+    const later = laterItems(st.items, st.log, next);
+    hero = next ? `
+      <section class="card hero do">
+        <div class="hero-k amber">${next.time ? `A las ${esc(next.time)}` : next.id === fid ? 'Foco del día' : 'Siguiente'}</div>
+        <div class="do-row">${bigCheck(next, key, st)}<div class="hero-t">${esc(next.name)}</div></div>
+        ${later.length ? `<div class="later">${later.map((it) => `<div><span>${esc(it.name)}</span><span class="num">${it.time ? esc(it.time) : it.id === fid ? 'Foco' : ''}</span></div>`).join('')}</div>` : ''}
+      </section>` : `
+      <section class="card hero do">
+        <div class="do-row"><span class="cell big l4 ${celebrate ? 'celebrate' : ''}"></span><div class="hero-t">Todo hecho</div></div>
+      </section>`;
+  } else {
+    hero = `
+      <section class="card hero">
+        <div class="close-row">
+          <span class="${cellClass(st, null, `big ${celebrate ? 'celebrate' : ''}`)}"></span>
+          <div><div class="hero-n num">${st.complete} de ${st.total}</div><div class="muted">${pctText(st.pct)} cumplido</div></div>
+        </div>
+        ${weeksStrip(16)}
+        <a href="#mapa" class="link-btn" style="align-self:flex-start;text-decoration:none">Ver el año</a>
+      </section>`;
+  }
+
+  const prog = st.items.length ? `
+    <div class="prog">
+      <span class="${cellClass(st, null, `mid ${celebrate ? 'celebrate' : ''}`)}" aria-hidden="true"></span>
+      <div class="pbar" aria-hidden="true"><i style="width:${(st.pct * 100).toFixed(1)}%"></i></div>
+      <span class="num muted">${st.complete}/${st.total}</span>
+      <span class="sr-only" role="status">${esc(sum.title)}. ${esc(sum.hint)}</span>
+    </div>` : '';
+
+  // ——— Secciones ———
+  const avisos = isToday ? hoyAvisos(st) : [];
+  const row = (it) => {
+    const r = taskRow(it, key, st.log[it.id], true);
+    if (mode !== 'planear') return r;
+    const on = it.id === fid;
+    return `<div class="plan-row">${r}<button type="button" class="star-btn ${on ? 'on' : ''}" data-act="hoy-focus" data-id="${it.id}" aria-pressed="${on}" aria-label="Foco del día: ${esc(it.name)}">${icons.star}</button></div>`;
+  };
+  let tasks = '';
+  if (st.items.some((it) => it.projectId) && st.items.some((it) => !it.projectId)) {
+    const group = (title, list) => `<h3 class="group-title">${title}</h3>${list.map(row).join('')}`;
     tasks = group('Vida', st.items.filter((it) => !it.projectId)) + group('Proyectos', st.items.filter((it) => it.projectId));
   } else {
-    tasks = st.items.map((it) => taskRow(it, key, st.log[it.id], true)).join('');
+    tasks = st.items.map(row).join('');
   }
   const wins = winsOn(state, key);
-  const showWins = wins.length || activeProjects().length;
+  const note = state.notes?.[key] || '';
 
-  // Últimas 20 semanas, de lunes a domingo, terminando en la semana actual.
-  const start = addDays(today, -weekday(today) - 7 * 19);
-  let strip = '';
-  for (let i = 0; i < 140; i++) {
-    const k = addDays(start, i);
-    const s = dayStats(state, k, today);
-    strip += `<span class="${cellClass(s, k)}" title="${esc(shortDate(k))}: ${esc(statusText(s))}"></span>`;
-  }
+  const sections = [
+    avisos.length ? fold('avisos', 'Avisos', String(avisos.length), avisos.map(avisoRow).join(''), open('avisos')) : '',
+    st.items.length ? fold('tareas', isToday ? 'Tareas' : 'Tareas de ayer', `${st.complete} de ${st.total}`, `<div class="stack">${tasks}</div>`, open('tareas')) : '',
+    fold('movido', isToday ? 'Movido hoy' : 'Movido ayer', String(wins.length),
+      `${wins.map((w) => winRow(w, true)).join('')}<button type="button" class="link-btn" data-act="new-win" data-day="${key}">+ Apuntar logro</button>`, open('movido')),
+    fold('nota', isToday ? 'Nota del día' : 'Nota de ayer', note || 'Vacía', noteField(key, isToday ? 'Nota de hoy' : 'Nota de ayer', true), open('nota')),
+  ].join('');
 
+  const fromIdx = changed ? DAY_MODES.indexOf(prev) : idx;
   return `
-  <main class="screen">
+  <main class="screen hoy">
     <header class="head">
       <div>
-        <div class="kicker">${esc(capitalize(longDate(today)))}</div>
-        <h1>Hoy</h1>
+        <div class="kicker">${esc(capitalize(longDate(key)))}</div>
+        <h1>${isToday ? 'Hoy' : 'Ayer'}</h1>
       </div>
-      <button type="button" class="icon-btn" data-act="settings" aria-label="Ajustes">${icons.gear}</button>
+      <div class="head-actions">
+        <button type="button" class="btn sm ghost" data-act="hoy-day" data-day="${isToday ? yesterday : today}">${isToday ? 'Ayer' : 'Volver a hoy'}</button>
+        <button type="button" class="icon-btn" data-act="settings" aria-label="Ajustes">${icons.gear}</button>
+      </div>
     </header>
 
-    <div class="seg" role="group" aria-label="Día que marcas">
-      <button type="button" data-act="hoy-day" data-day="${today}" aria-pressed="${isToday}">Hoy</button>
-      <button type="button" data-act="hoy-day" data-day="${yesterday}" aria-pressed="${!isToday}">Ayer</button>
+    ${isToday ? `
+    <div class="modebar">
+      <div class="modes" role="group" aria-label="Modo de Hoy" style="--i:${fromIdx}" data-to="${idx}">
+        <span class="modes-pill" aria-hidden="true"></span>
+        ${DAY_MODES.map((m) => `<button type="button" data-act="hoy-mode" data-mode="${m}" aria-pressed="${m === mode}">${MODE_INFO[m].icon}${MODE_INFO[m].label}</button>`).join('')}
+      </div>
+      <button type="button" class="icon-btn modes-clock ${manual ? 'manual' : ''}" data-act="modes" aria-label="Horas de los modos${manual ? ' (elegido a mano)' : ''}">${icons.clock}</button>
+    </div>` : ''}
+
+    <div class="hoy-swipe ${changed ? `enter-${dir}` : ''}">
+      ${hero}
+      ${prog}
+      ${sections}
     </div>
-
-    <section class="card ring-card" aria-live="polite">
-      ${ring(st, celebrate)}
-      <div class="ring-text">
-        <div class="t">${esc(isToday ? sum.title : sum.title.replace('Día de descanso', 'Ayer fue descanso'))}</div>
-        <div class="h">${esc(isToday ? sum.hint : st.kind === 'rest' ? 'Nada que marcar.' : `Puedes corregir ayer hasta esta medianoche.`)}</div>
-      </div>
-    </section>
-
-    <section class="stack" aria-label="Tareas">
-      <h2 class="section-title">${isToday ? 'Tareas de hoy' : `Tareas de ayer, ${esc(shortDate(key))}`}</h2>
-      ${tasks}
-    </section>
-
-    ${showWins ? `
-    <section class="stack" aria-label="Logros">
-      <div class="row-between">
-        <h2 class="section-title">${isToday ? 'Registrado hoy' : 'Registrado ayer'}</h2>
-        <button type="button" class="link-btn" data-act="new-win" data-day="${key}">+ Apuntar logro</button>
-      </div>
-      ${wins.length ? `<div class="card wins">${wins.map((w) => winRow(w, true)).join('')}</div>`
-        : `<p class="hint">Lo que haces fuera de lo programado: un commit, una llamada, una versión publicada. No cambia el color del día; el mapa lo marca con un punto.</p>`}
-    </section>` : ''}
-
-    ${noteField(key, isToday ? 'Nota de hoy' : 'Nota de ayer')}
-
-    <section class="card stack">
-      <div class="row-between">
-        <div style="font-size:14px;font-weight:600">Últimas 20 semanas</div>
-        <a href="#mapa" style="font-size:13px;text-decoration:none;padding:6px 0">Ver el año</a>
-      </div>
-      <div class="strip-wrap" aria-hidden="true">
-        <div class="strip-days"><div>L</div><div></div><div>X</div><div></div><div>V</div><div></div><div>D</div></div>
-        <div class="strip">${strip}</div>
-      </div>
-      <div class="small muted">${esc(shortDate(start))} – ${esc(shortDate(addDays(start, 139)))}</div>
-    </section>
   </main>
   ${nav('hoy')}`;
 }
@@ -1024,6 +1172,10 @@ function sheetItem({ id, goalId, projectId }) {
       <input id="f-date" name="date" type="date" class="input" value="${esc(it?.date || today)}">
     </div>
     <div class="field">
+      <label for="f-time">Hora (opcional)</label>
+      <input id="f-time" name="time" type="time" class="input" value="${esc(it?.time || '')}">
+    </div>
+    <div class="field">
       <div class="label">Meta</div>
       <div class="seg" role="group" aria-label="Meta">
         <button type="button" data-act="qty-mode" data-q="0" aria-pressed="${!qty}">Sí / no</button>
@@ -1246,8 +1398,29 @@ function sheetSettings() {
     ${ui.installEvent ? '<button type="button" class="btn block" data-act="install">Instalar Entropía</button>' : ''}
     ${iosHint ? '<p class="hint">Para instalarla en iPhone: botón Compartir y luego «Añadir a pantalla de inicio».</p>' : ''}
     <button type="button" class="btn danger block" data-act="wipe">${ui.confirmWipe === 'all' ? 'Toca otra vez para borrar todo' : 'Borrar todos los datos'}</button>
-    <p class="hint" style="text-align:center">Entropía 0.8.1 · datos locales</p>
+    <p class="hint" style="text-align:center">Entropía 0.11.0 · datos locales</p>
   </div>`;
+}
+
+function sheetModes() {
+  const c = modeConfig(state.settings);
+  return `
+  <h2 id="sheet-title">Modos de Hoy</h2>
+  ${ui.hoyManual ? '<button type="button" class="btn block" data-act="modes-reset" style="margin-bottom:12px">Volver al modo de la hora</button>' : ''}
+  <form data-form="modes">
+    <div>
+      <div class="setting"><label for="m-auto">Cambiar con la hora</label>
+        <input id="m-auto" name="auto" type="checkbox" role="switch" class="switch" ${c.auto ? 'checked' : ''}></div>
+      <div class="setting"><label for="m-planear">Planear desde</label>
+        <input id="m-planear" name="planear" type="time" class="input" required value="${c.planear}"></div>
+      <div class="setting"><label for="m-hacer">Hacer desde</label>
+        <input id="m-hacer" name="hacer" type="time" class="input" required value="${c.hacer}"></div>
+      <div class="setting"><label for="m-cerrar">Cerrar desde</label>
+        <input id="m-cerrar" name="cerrar" type="time" class="input" required value="${c.cerrar}"></div>
+    </div>
+    <p class="hint" data-modes-error hidden style="color:#FF8A75">Van en orden: Planear, Hacer y Cerrar.</p>
+    <button type="submit" class="btn primary block">Guardar</button>
+  </form>`;
 }
 
 function breakText(b) {
@@ -1315,7 +1488,7 @@ function sheetRestore(sh) {
 function renderSheet() {
   const s = ui.sheet;
   if (!s) { sheetRoot.innerHTML = ''; return; }
-  const body = { item: sheetItem, goal: sheetGoal, project: sheetProject, milestone: sheetMilestone, win: sheetWin, money: sheetMoney, asset: sheetAsset, cats: sheetCats, qty: sheetQty, settings: sheetSettings, restore: sheetRestore, 'ai-models': sheetModels, 'ai-prov': sheetProviders, 'ai-history': sheetHistory, 'ai-memory': sheetMemory }[s.type](s);
+  const body = { item: sheetItem, goal: sheetGoal, project: sheetProject, milestone: sheetMilestone, win: sheetWin, money: sheetMoney, asset: sheetAsset, cats: sheetCats, qty: sheetQty, settings: sheetSettings, modes: sheetModes, restore: sheetRestore, 'ai-models': sheetModels, 'ai-prov': sheetProviders, 'ai-history': sheetHistory, 'ai-memory': sheetMemory }[s.type](s);
   const wasOpen = !!sheetRoot.firstElementChild;
   // Al repintar una hoja abierta se conserva dónde estaba el scroll.
   const prev = wasOpen && sheetRoot.querySelector('.sheet');
@@ -2381,7 +2554,12 @@ function render() {
   const chatFocused = document.activeElement?.id === 'ai-input';
   const y = window.scrollY;
   const views = { mapa: viewMapa, proyectos: viewProyectos, semana: viewSemana, finanzas: viewFinanzas, ia: viewIa, hoy: viewHoy };
+  if (r === 'hoy' && ui.hoyDay === today) document.documentElement.dataset.mode = hoyMode();
+  else delete document.documentElement.dataset.mode;
   app.innerHTML = views[r]();
+  // El selector de modo se desliza desde el modo anterior.
+  const modes = app.querySelector('.modes[data-to]');
+  if (modes && modes.style.getPropertyValue('--i') !== modes.dataset.to) requestAnimationFrame(() => requestAnimationFrame(() => modes.style.setProperty('--i', modes.dataset.to)));
   const titles = { hoy: 'Hoy', mapa: 'Mapa', proyectos: 'Proyectos', semana: 'Semana', finanzas: 'Finanzas', ia: 'IA' };
   document.title = `${titles[r]} · Entropía`;
   if (r === 'ia') { afterIaRender(chatFocused, y); if (!ui.aiMaintaining && ai.keys.length && Date.now() - ui.aiMaintainedAt > 10 * 60e3) { ui.aiMaintainedAt = Date.now(); setTimeout(maintainModels, 400); } }
@@ -2425,7 +2603,19 @@ function download(name, text, type) {
 }
 
 const actions = {
-  'hoy-day': (el) => { ui.hoyDay = el.dataset.day; render(); },
+  'hoy-day': (el) => { ui.hoyDay = el.dataset.day; render(); window.scrollTo(0, 0); },
+  'hoy-mode': (el) => setHoyMode(el.dataset.mode),
+  'hoy-sec': (el) => {
+    const k = el.dataset.k;
+    ui.hoyOpen = { ...ui.hoyOpen, [k]: el.getAttribute('aria-expanded') !== 'true' };
+    render();
+  },
+  'hoy-focus': (el) => {
+    const id = focusId() === el.dataset.id ? null : el.dataset.id;
+    commit({ ...state, settings: { ...state.settings, focus: id ? { date: today, id } : null } });
+  },
+  modes: () => openSheet({ type: 'modes' }),
+  'modes-reset': () => { ui.hoyManual = null; closeSheet(); render(); },
   toggle: (el) => {
     const { id, day } = el.dataset;
     const cur = state.logs[day]?.[id];
@@ -2700,6 +2890,7 @@ const forms = {
       days: kind === 'habit' ? days : [],
       schedule,
       date: kind === 'event' ? f.elements.date.value : undefined,
+      time: f.elements.time.value || null,
       target,
       unit: qty ? f.elements.unit.value.trim() : '',
     };
@@ -2707,6 +2898,16 @@ const forms = {
     commit(upsertItem(state, item));
     closeSheet();
     toast(old ? 'Guardado.' : kind === 'habit' ? 'Hábito creado. Empieza a contar hoy.' : 'Evento creado.');
+  },
+  modes: (f) => {
+    const v = { auto: f.elements.auto.checked, planear: f.elements.planear.value, hacer: f.elements.hacer.value, cerrar: f.elements.cerrar.value };
+    const [a, b, c] = DAY_MODES.map((m) => toMin(v[m]));
+    if (a == null || b == null || c == null || !(a < b && b < c)) { f.querySelector('[data-modes-error]').hidden = false; return; }
+    ui.hoyManual = null;
+    ui.hoyDir = 'r';
+    commit({ ...state, settings: { ...state.settings, dayModes: v } });
+    closeSheet();
+    toast(v.auto ? 'Hoy cambiará de modo con la hora.' : 'Hoy solo cambia de modo cuando tú lo eliges.');
   },
   goal: (f) => {
     const id = f.dataset.id;
@@ -2832,6 +3033,7 @@ const forms = {
 
 document.addEventListener('click', (e) => {
   if (suppressClick) { suppressClick = false; e.preventDefault(); return; }
+  if (Date.now() - swipedAt < 350) { e.preventDefault(); return; }
   const el = e.target.closest('[data-act]');
   if (!el) return;
   const fn = actions[el.dataset.act];
@@ -2952,8 +3154,35 @@ window.addEventListener('storage', (e) => {
   if (e.key === 'entropia:ia' && !ui.aiBusy) { ai = loadAi(); render(); }
 });
 
-// A medianoche el día se cierra y la app pasa al siguiente.
+// Deslizar a los lados en Hoy pasa al modo anterior o al siguiente.
+let swipe = null;
+let swipedAt = 0;
+document.addEventListener('pointerdown', (e) => {
+  swipe = e.isPrimary && e.target.closest('.hoy-swipe') && !e.target.closest('textarea, input, .strip-wrap') && ui.hoyDay === today
+    ? { x: e.clientX, y: e.clientY } : null;
+});
+document.addEventListener('pointercancel', () => { swipe = null; });
+document.addEventListener('pointerup', (e) => {
+  if (!swipe) return;
+  const dx = e.clientX - swipe.x;
+  const dy = e.clientY - swipe.y;
+  swipe = null;
+  if (Math.abs(dx) < 70 || Math.abs(dy) > Math.abs(dx) * 0.6) return;
+  const n = DAY_MODES.indexOf(hoyMode()) + (dx < 0 ? 1 : -1);
+  if (n < 0 || n >= DAY_MODES.length) return;
+  swipedAt = Date.now();
+  clearTimeout(pressTimer);
+  pressTimer = null;
+  setHoyMode(DAY_MODES[n]);
+});
+
+// A medianoche el día se cierra y la app pasa al siguiente; a sus horas, Hoy cambia de modo.
 function tick() {
+  const typing = document.activeElement?.matches?.('textarea, input');
+  if (route() === 'hoy' && ui.hoyDay === todayKey() && ui.hoyShown && !ui.sheet && !typing && hoyMode() !== ui.hoyShown) {
+    ui.hoyDir = 'r';
+    render();
+  }
   const now = todayKey();
   if (now !== today) {
     today = now;
