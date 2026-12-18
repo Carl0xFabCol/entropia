@@ -15,7 +15,9 @@ import {
 } from './store.js';
 import { CAT_COLORS, OTHER, CAT_MAX, categories, catColor as moneyColor, setCategories, fmtMoney, parseAmount, periodSummary, monthSummary, addMonths, monthOf, assetSummary, bubbleSizes } from './money.js';
 import { dayMarkdown, weekMarkdown, weekId } from './export-md.js';
-import { vaultSupported, writeToVault } from './vault.js';
+import { vaultSupported, writeToVault, bridgeFolder, readText, writeText } from './vault.js';
+import { STATE_FILE, INBOX_FILE, parseInbox, inboxText, stateFileText, applyOps, describeOp } from './bridge.js';
+import { loadGithub, saveGithub, syncGithub, githubProjects, parseRepo } from './github.js';
 import { icons } from './icons.js';
 import * as reminders from './reminders.js';
 import { makeBackup, backupFileName, readBackup, summarize, isEmpty } from './backup.js';
@@ -43,8 +45,12 @@ const ui = {
   onb: { step: 0, goal: '', picks: new Set(['leer', 'agua']), custom: '', reminder: '21:00' },
   confirmWipe: false,
   installEvent: null,
-  aiDraft: '',
+  aiDraft: loadDraft(),
   aiBusy: false,
+  aiUnread: false,
+  bridgeBusy: false,
+  bridgeAsk: false,
+  ghBusy: false,
   aiAbort: null,
   aiKeyEdit: null,
   aiKeyDel: null,
@@ -95,6 +101,7 @@ function commit(next) {
   state = next;
   winCache = new Map();
   save(state);
+  bridgeSoon();
   render();
   reminders.schedule(state.settings, () => dayStats(state, today, today));
 }
@@ -216,7 +223,7 @@ function winRow(w, editable) {
   return `
     <div class="win-row">
       <span class="win-dot" aria-hidden="true"></span>
-      <div class="body"><div class="name">${esc(w.text)}</div><div class="meta">${meta}</div></div>
+      <div class="body"><div class="name">${w.url ? `<a href="${esc(w.url)}" target="_blank" rel="noopener">${esc(w.text)}</a>` : esc(w.text)}</div><div class="meta">${meta}</div></div>
       ${del}
     </div>`;
 }
@@ -642,6 +649,7 @@ function projectBlock(p, sortItems) {
         <button type="button" class="link-btn" data-act="new-ms" data-project="${p.id}">+ Hito</button>
         <button type="button" class="link-btn" data-act="new-item" data-project="${p.id}" data-goal="${p.goalId || ''}">+ Tarea</button>
         <button type="button" class="link-btn" data-act="new-win" data-day="${today}" data-project="${p.id}">+ Logro</button>
+        ${parseRepo(p.links?.repo) ? `<button type="button" class="link-btn" data-act="gh-sync" ${ui.ghBusy ? 'disabled' : ''}>${ui.ghBusy ? 'Trayendo de GitHub…' : 'Traer de GitHub'}</button>` : ''}
       </div>
     </div>`;
 }
@@ -1386,6 +1394,8 @@ function sheetSettings() {
   </form>
   ${breakSection()}
   ${aiSection()}
+  ${githubSection()}
+  ${bridgeSection()}
   <div class="stack" style="margin-top:24px">
     <h3 class="section-title">Tus datos</h3>
     <p class="hint">Todo se guarda solo en este dispositivo${s.ai ? ' (salvo lo que envías a la IA cuando hablas con ella)' : ''}. La copia es un archivo con todos tus objetivos, hábitos, días y ajustes: guárdala en la nube o envíatela, y restáurala en otro dispositivo para seguir donde lo dejaste.</p>
@@ -1398,7 +1408,7 @@ function sheetSettings() {
     ${ui.installEvent ? '<button type="button" class="btn block" data-act="install">Instalar Entropía</button>' : ''}
     ${iosHint ? '<p class="hint">Para instalarla en iPhone: botón Compartir y luego «Añadir a pantalla de inicio».</p>' : ''}
     <button type="button" class="btn danger block" data-act="wipe">${ui.confirmWipe === 'all' ? 'Toca otra vez para borrar todo' : 'Borrar todos los datos'}</button>
-    <p class="hint" style="text-align:center">Entropía 0.11.0 · datos locales</p>
+    <p class="hint" style="text-align:center">Entropía 0.12.0 · datos locales</p>
   </div>`;
 }
 
@@ -1943,7 +1953,11 @@ function proposalCard(m, p) {
 }
 
 function messageHtml(m) {
-  if (m.role === 'user') return `<div class="msg user">${esc(m.text).replace(/\n/g, '<br>')}</div>`;
+  if (m.role === 'user') {
+    // Sin respuesta (se cerró la app o se paró a mitad): se puede volver a pedir.
+    const orphan = ai.chat[ai.chat.length - 1]?.id === m.id && !ui.aiBusy;
+    return `<div class="msg user">${esc(m.text).replace(/\n/g, '<br>')}</div>${orphan ? '<div class="msg-retry"><span class="hint">Sin respuesta.</span><button type="button" class="btn sm" data-act="ai-retry-last">Pedir respuesta</button></div>' : ''}`;
+  }
   if (m.role === 'error') {
     const last = ai.chat[ai.chat.length - 1]?.id === m.id;
     return `<div class="msg err" role="alert">${esc(m.text)}${last && !ui.aiBusy ? `<div><button type="button" class="btn sm" data-act="ai-retry" data-m="${m.id}">Reintentar</button></div>` : ''}</div>`;
@@ -2199,10 +2213,14 @@ async function stopRecording() {
     toast(err?.message || 'No se pudo transcribir el audio.');
   } finally {
     ui.aiTranscribing = false;
+    persistDraft();
     if (route() === 'ia') {
       render();
       const input = document.getElementById('ai-input');
       if (input) { input.focus({ preventScroll: true }); input.setSelectionRange(input.value.length, input.value.length); }
+    } else {
+      updateAiDock();
+      if (ui.aiDraft.trim()) toast('Tu audio ya está escrito en el chat.');
     }
   }
 }
@@ -2295,6 +2313,7 @@ async function sendAi(raw, retry = false) {
       ui.aiScroll = true;
       saveAi(ai);
       if (route() === 'ia') render();
+      else { ui.aiUnread = !controller.signal.aborted; updateAiDock(); }
     }
   }
 }
@@ -2438,6 +2457,18 @@ const aiActions = {
     closeSheet();
     render();
   },
+  'ai-retry-last': () => sendAi('', true),
+  'ai-dock-close': () => { ui.aiUnread = false; updateAiDock(); },
+  'mcp-toggle': () => {
+    const on = !state.settings.mcp;
+    commit({ ...state, settings: { ...state.settings, mcp: on } });
+    renderSheet();
+    if (on) syncBridge({ ask: true, quiet: false });
+  },
+  'mcp-sync': () => syncBridge({ ask: true, quiet: false }),
+  'mcp-choose': () => syncBridge({ ask: true, choose: true, quiet: false }),
+  'gh-sync': () => runGithubSync({ quiet: false }),
+  'gh-token-clear': () => { gh = { ...gh, token: '', login: '' }; saveGithub(gh); renderSheet(); },
   'ai-retry': (el) => {
     ai.chat = ai.chat.filter((x) => x.id !== el.dataset.m);
     sendAi('', true);
@@ -2480,7 +2511,7 @@ const aiActions = {
 
 document.addEventListener('input', (e) => {
   if (e.target.matches?.('[data-key-input]')) onKeyInput(e.target);
-  if (e.target.id === 'ai-input') { ui.aiDraft = e.target.value; growInput(e.target); syncComposerButtons(e.target); }
+  if (e.target.id === 'ai-input') { ui.aiDraft = e.target.value; growInput(e.target); syncComposerButtons(e.target); persistDraft(); }
 });
 document.addEventListener('change', (e) => {
 });
@@ -2542,6 +2573,211 @@ document.addEventListener('keydown', (e) => {
   }
 });
 
+// ——— Chat: barra flotante y borrador ———
+// El borrador se guarda en el dispositivo para que no se pierda al cerrar la app.
+function loadDraft() {
+  try { return localStorage.getItem('entropia:ia-borrador') || ''; } catch { return ''; }
+}
+let savedDraft = null;
+function persistDraft() {
+  if (ui.aiDraft === savedDraft) return;
+  savedDraft = ui.aiDraft;
+  try {
+    if (ui.aiDraft.trim()) localStorage.setItem('entropia:ia-borrador', ui.aiDraft.slice(0, 4000));
+    else localStorage.removeItem('entropia:ia-borrador');
+  } catch { /* sin espacio */ }
+}
+
+/** Fuera de la pestaña IA: grabación en curso, transcripción, respuesta en camino o lista. */
+function aiDockHtml() {
+  if (!state.settings.ai || !state.settings.onboarded || route() === 'ia') return '';
+  if (ui.aiRec) {
+    return `<div class="ai-dock rec" role="group" aria-label="Grabando mensaje de voz">
+      <span class="rec-dot" aria-hidden="true"></span>
+      <span class="dock-text">${ui.aiRec.dictation ? 'Dictando' : 'Grabando'} <span class="mono" data-rec-time>${recTime()}</span></span>
+      <button type="button" class="icon-btn sm" data-act="ai-rec-cancel" aria-label="Descartar audio">${icons.trash}</button>
+      <button type="button" class="btn primary sm" data-act="ai-rec-stop">Parar</button>
+    </div>`;
+  }
+  if (ui.aiTranscribing) return `<a class="ai-dock" href="#ia"><span class="spinner" aria-hidden="true"></span><span class="dock-text">Transcribiendo tu audio…</span></a>`;
+  if (ui.aiBusy) return `<a class="ai-dock" href="#ia"><span class="spinner" aria-hidden="true"></span><span class="dock-text">La IA está respondiendo…</span><span class="dock-go">Ver</span></a>`;
+  if (ui.aiUnread) {
+    return `<div class="ai-dock">
+      <a class="dock-text" href="#ia">La IA ha respondido</a>
+      <a class="dock-go" href="#ia">Ver</a>
+      <button type="button" class="icon-btn sm" data-act="ai-dock-close" aria-label="Cerrar aviso">${icons.close}</button></div>`;
+  }
+  return '';
+}
+
+let dockEl = null;
+function updateAiDock() {
+  if (!dockEl) {
+    dockEl = document.createElement('div');
+    dockEl.id = 'ai-dock';
+    dockEl.setAttribute('aria-live', 'polite');
+    document.body.append(dockEl);
+  }
+  const html = aiDockHtml();
+  if (dockEl.dataset.html !== html) { dockEl.innerHTML = html; dockEl.dataset.html = html; }
+}
+
+// ——— Agentes externos (MCP) ———
+// La app deja una foto de los datos en la carpeta del vault y recoge lo que los agentes
+// han apuntado en la bandeja (ver js/bridge.js y mcp/server.js).
+const BRIDGE_KEY = 'entropia:puente';
+function bridgeMemo() {
+  try { return JSON.parse(localStorage.getItem(BRIDGE_KEY) || 'null') || {}; } catch { return {}; }
+}
+function saveBridgeMemo(m) {
+  try { localStorage.setItem(BRIDGE_KEY, JSON.stringify(m)); } catch { /* sin espacio */ }
+}
+
+let bridgeTimer = null;
+function bridgeSoon() {
+  if (!state.settings.mcp) return;
+  clearTimeout(bridgeTimer);
+  bridgeTimer = setTimeout(() => syncBridge(), 2500);
+}
+
+async function syncBridge({ ask = false, choose = false, quiet = true } = {}) {
+  if (!state.settings.mcp || !state.settings.onboarded || !vaultSupported() || ui.bridgeBusy) return;
+  ui.bridgeBusy = true;
+  let note = null;
+  try {
+    const f = await bridgeFolder({ ask, choose });
+    if (!f) { ui.bridgeAsk = true; return; }
+    ui.bridgeAsk = false;
+    const memo = bridgeMemo();
+    const seen = new Set(memo.seen || []);
+    const inbox = parseInbox(await readText(f.dir, INBOX_FILE));
+    if (inbox.ops.length) {
+      const r = applyOps(state, inbox.ops, seen);
+      const done = new Set([...r.applied, ...r.failed.map((x) => x.op)].map((o) => o.id));
+      const fresh = r.applied.filter((o) => !seen.has(o.id)).length;
+      memo.seen = [...new Set([...seen, ...done])].slice(-300);
+      memo.failed = [...r.failed.map((x) => ({ text: describeOp(x.op), error: x.error, at: new Date().toISOString() })), ...(memo.failed || [])].slice(0, 10);
+      saveBridgeMemo(memo); // antes de vaciar la bandeja, para no aplicar nada dos veces
+      if (r.state !== state) commit(r.state);
+      const again = parseInbox(await readText(f.dir, INBOX_FILE));
+      await writeText(f.dir, INBOX_FILE, inboxText({ ...again, ops: again.ops.filter((o) => !done.has(o.id)) }));
+      if (fresh) note = `${fresh} ${fresh === 1 ? 'cambio' : 'cambios'} de agentes externos aplicados.`;
+      if (r.failed.length) note = `${note ? `${note} ` : ''}${r.failed.length} no se pudieron aplicar (mira Ajustes).`;
+    }
+    await writeText(f.dir, STATE_FILE, stateFileText(state));
+    saveBridgeMemo({ ...memo, at: new Date().toISOString(), root: f.root, error: null });
+    if (!note && !quiet) note = 'Carpeta sincronizada.';
+  } catch (err) {
+    if (err?.name !== 'AbortError') {
+      saveBridgeMemo({ ...bridgeMemo(), error: err?.message || 'Error al escribir en la carpeta.' });
+      if (!quiet) note = 'No se pudo sincronizar con la carpeta.';
+    }
+  } finally {
+    ui.bridgeBusy = false;
+    if (note) toast(note);
+    if (ui.sheet?.type === 'settings') renderSheet();
+  }
+}
+
+const timeAgo = (iso) => {
+  if (!iso) return '';
+  const d = new Date(iso);
+  return toKey(d) === today ? `hoy a las ${d.toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' })}` : shortDate(toKey(d));
+};
+
+function bridgeSection() {
+  const title = '<h3 class="section-title">Agentes externos (MCP)</h3>';
+  const what = 'Claude Code, Claude Desktop u otros agentes pueden leer tus proyectos y apuntar logros e hitos. Se comunican a través de la carpeta de tu vault (Entropía/estado.json y bandeja.json); los cambios llegan aquí al abrir la app.';
+  if (!vaultSupported()) return `<div class="stack" style="margin-top:24px">${title}<p class="hint">${what}</p><p class="hint">Necesita Chrome o Edge de escritorio, que permiten usar una carpeta del ordenador.</p></div>`;
+  const on = !!state.settings.mcp;
+  const memo = bridgeMemo();
+  const toggle = `
+    <div class="setting">
+      <div><div style="font-weight:600">Compartir con agentes</div><div class="hint">Escribe una foto de tus datos en la carpeta y recoge lo que apunten.</div></div>
+      <button type="button" class="switch" role="switch" aria-checked="${on}" aria-label="Compartir con agentes" data-act="mcp-toggle"><span></span></button>
+    </div>`;
+  if (!on) return `<div class="stack" style="margin-top:24px">${title}${toggle}<p class="hint">${what}</p></div>`;
+  const status = ui.bridgeBusy ? 'Sincronizando…'
+    : ui.bridgeAsk ? 'El navegador necesita que vuelvas a dar permiso a la carpeta.'
+      : memo.error ? `Último intento con error: ${memo.error}`
+        : memo.at ? `Sincronizado ${timeAgo(memo.at)} con «${memo.root || 'la carpeta'}/Entropía».` : 'Aún no has elegido carpeta.';
+  const failed = (memo.failed || []).slice(0, 3).map((x) => `<li>${esc(x.text)}: ${esc(x.error)}</li>`).join('');
+  const cmd = 'claude mcp add entropia -- node RUTA/entropia/mcp/server.js --dir "RUTA/DEL/VAULT"';
+  return `
+  <div class="stack" style="margin-top:24px">
+    ${title}
+    ${toggle}
+    <p class="hint">${esc(status)}</p>
+    ${failed ? `<div class="hint">No se pudieron aplicar:<ul class="backup-sum">${failed}</ul></div>` : ''}
+    <div class="row">
+      <button type="button" class="btn primary" data-act="mcp-sync" ${ui.bridgeBusy ? 'disabled' : ''}>${ui.bridgeAsk ? 'Dar permiso' : 'Sincronizar ahora'}</button>
+      <button type="button" class="btn" data-act="mcp-choose">Cambiar carpeta</button>
+    </div>
+    <details class="usage"><summary>Cómo conectar un agente</summary>
+      <p class="hint">Con Node instalado y una copia del repositorio de Entropía en el ordenador, añade el servidor a tu agente. En Claude Code:</p>
+      <pre class="code">${esc(cmd)}</pre>
+      <p class="hint">Herramientas: resumen, listar_proyectos, leer_progreso, registrar_logro, crear_hito, actualizar_hito y pendientes.</p>
+    </details>
+  </div>`;
+}
+
+// ——— GitHub ———
+let gh = loadGithub();
+
+function maybeGithub() {
+  if (!navigator.onLine || !state.settings.onboarded || !githubProjects(state).length) return;
+  if (gh.at && Date.now() - new Date(gh.at).getTime() < 3 * 3600e3) return;
+  runGithubSync();
+}
+
+async function runGithubSync({ quiet = true } = {}) {
+  if (ui.ghBusy) return;
+  if (!githubProjects(state).length) { if (!quiet) toast('Ningún proyecto tiene enlazado un repositorio de GitHub.'); return; }
+  if (!navigator.onLine) { if (!quiet) toast('Sin conexión.'); return; }
+  ui.ghBusy = true;
+  if (!quiet) { render(); if (ui.sheet?.type === 'settings') renderSheet(); }
+  let note = null;
+  try {
+    const r = await syncGithub(state, gh, { today });
+    const err = r.errors[0];
+    gh = { ...r.gh, at: new Date().toISOString(), error: err ? (err.project ? `«${err.project.name}»: ${err.error}` : err.error) : null };
+    saveGithub(gh);
+    if (r.state !== state) commit(r.state);
+    if (r.added) note = `${r.added} ${r.added === 1 ? 'logro nuevo' : 'logros nuevos'} desde GitHub.`;
+    else if (!quiet) note = gh.error || 'GitHub: nada nuevo.';
+  } finally {
+    ui.ghBusy = false;
+    const typing = document.activeElement?.matches?.('textarea, input');
+    if (!typing) render();
+    if (ui.sheet?.type === 'settings') renderSheet();
+    if (note) toast(note);
+  }
+}
+
+function githubSection() {
+  const list = githubProjects(state);
+  const rows = list.length
+    ? `<ul class="backup-sum">${list.map(({ project, repo }) => `<li>${esc(project.name)} · <span class="mono">${esc(repo)}</span></li>`).join('')}</ul>`
+    : '<p class="hint">Ningún proyecto tiene enlazado un repositorio de GitHub. Añádelo al editar el proyecto.</p>';
+  const token = gh.token
+    ? `<div class="setting"><div><div style="font-weight:600">Token guardado</div><div class="hint">${gh.login ? `Solo tus commits (${esc(gh.login)}).` : 'Se comprobará en la próxima sincronización.'}</div></div>
+        <button type="button" class="btn ghost sm" data-act="gh-token-clear">Quitar</button></div>`
+    : `<form data-form="gh-token" class="stack">
+        <input name="token" type="password" class="input" autocomplete="off" placeholder="Token (opcional, para repos privados)" aria-label="Token de GitHub">
+        <button type="submit" class="btn block">Guardar token</button>
+      </form>`;
+  return `
+  <div class="stack" style="margin-top:24px">
+    <h3 class="section-title">GitHub</h3>
+    <p class="hint">Trae los commits y los PR fusionados de los repositorios de tus proyectos y los apunta como logros: uno por PR y uno por día con commits. Se mira sola cada pocas horas al abrir la app.</p>
+    ${rows}
+    ${token}
+    <p class="hint">Sin token solo ve repositorios públicos y cuenta los commits de todos. Para privados, crea un token «fine-grained» de solo lectura (Contents y Pull requests). Se guarda solo en este dispositivo y no va en la copia.</p>
+    ${gh.at ? `<p class="hint">Última vez: ${timeAgo(gh.at)}${gh.error ? ` · ${esc(gh.error)}` : ''}.</p>` : ''}
+    <button type="button" class="btn block" data-act="gh-sync" ${ui.ghBusy || !list.length ? 'disabled' : ''}>${ui.ghBusy ? 'Trayendo…' : 'Traer actividad ahora'}</button>
+  </div>`;
+}
+
 // ——— Render principal ———
 function render() {
   document.documentElement.dataset.theme = state.settings.theme === 'light' ? 'light' : 'dark';
@@ -2562,6 +2798,9 @@ function render() {
   if (modes && modes.style.getPropertyValue('--i') !== modes.dataset.to) requestAnimationFrame(() => requestAnimationFrame(() => modes.style.setProperty('--i', modes.dataset.to)));
   const titles = { hoy: 'Hoy', mapa: 'Mapa', proyectos: 'Proyectos', semana: 'Semana', finanzas: 'Finanzas', ia: 'IA' };
   document.title = `${titles[r]} · Entropía`;
+  if (r === 'ia') ui.aiUnread = false;
+  updateAiDock();
+  persistDraft();
   if (r === 'ia') { afterIaRender(chatFocused, y); if (!ui.aiMaintaining && ai.keys.length && Date.now() - ui.aiMaintainedAt > 10 * 60e3) { ui.aiMaintainedAt = Date.now(); setTimeout(maintainModels, 400); } }
   if (ui.sheet) renderSheet();
 }
@@ -2844,6 +3083,14 @@ const actions = {
 };
 
 const forms = {
+  'gh-token': (f) => {
+    const t = f.elements.token.value.trim();
+    if (!t) return;
+    gh = { ...gh, token: t, login: '' };
+    saveGithub(gh);
+    renderSheet();
+    runGithubSync({ quiet: false });
+  },
   break: (f) => {
     const from = f.elements.from.value;
     const to = f.elements.to.value || null;
@@ -3146,7 +3393,8 @@ document.addEventListener('pointerdown', (e) => {
   }, true));
 document.addEventListener('contextmenu', (e) => { if (e.target.closest('[data-press]')) e.preventDefault(); });
 
-window.addEventListener('hashchange', () => { if (route() !== 'ia') cancelRecording(); closeSheet(); render(); window.scrollTo(0, 0); });
+// Cambiar de pantalla no corta la grabación ni la respuesta: siguen en la barra flotante.
+window.addEventListener('hashchange', () => { closeSheet(); render(); window.scrollTo(0, 0); });
 document.addEventListener('toggle', (e) => { if (e.target.matches?.('[data-usage]')) ui.aiUsageOpen = e.target.open; }, true);
 window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); ui.installEvent = e; });
 window.addEventListener('storage', (e) => {
@@ -3194,7 +3442,7 @@ function tick() {
   }
 }
 setInterval(tick, 30e3);
-document.addEventListener('visibilitychange', () => { if (!document.hidden) tick(); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { tick(); syncBridge(); maybeGithub(); } });
 
 if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
   navigator.serviceWorker.register('sw.js').catch(() => { /* sin modo offline */ });
@@ -3202,3 +3450,4 @@ if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.
 
 render();
 reminders.schedule(state.settings, () => dayStats(state, today, today));
+setTimeout(() => { syncBridge(); maybeGithub(); }, 1500);

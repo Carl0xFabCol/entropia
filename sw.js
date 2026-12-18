@@ -23,6 +23,8 @@ const SHELL = [
   'js/money.js',
   'js/export-md.js',
   'js/vault.js',
+  'js/bridge.js',
+  'js/github.js',
   'fonts/inter.woff2',
   'fonts/space-grotesk.woff2',
   'icons/icon.svg',
