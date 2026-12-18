@@ -156,13 +156,21 @@ export function deleteMilestone(state, id) {
 }
 
 export const WIN_MAX = 140;
-export const WIN_SOURCES = { manual: 'A mano', ia: 'Agente de Entropía', 'claude-code': 'Claude Code', chatgpt: 'ChatGPT', github: 'GitHub' };
+export const WIN_SOURCES = { manual: 'A mano', ia: 'Agente de Entropía', 'claude-code': 'Claude Code', chatgpt: 'ChatGPT', github: 'GitHub', mcp: 'Agente externo' };
 
 /** Un logro: algo que ya pasó, programado o no. No cambia el color del día. */
-export function addWin(state, { date, text, projectId = null, source = 'manual' }) {
+export function addWin(state, { date, text, projectId = null, source = 'manual', ref = null, url = null }) {
   const t = String(text || '').trim().slice(0, WIN_MAX);
   if (!t || !DAY.test(date || '')) return state;
+  // Con `ref` (p. ej. un commit o un PR) el logro no se duplica: se actualiza el que ya había.
+  const old = ref ? (state.wins || []).find((w) => w.ref === ref) : null;
+  if (old) {
+    if (old.text === t && old.date === date && (old.projectId || null) === (projectId || null)) return state;
+    return { ...state, wins: state.wins.map((w) => (w === old ? { ...w, text: t, date, projectId: projectId || null, ...(url ? { url } : {}) } : w)) };
+  }
   const win = { id: uid(), date, text: t, projectId: projectId || null, source: WIN_SOURCES[source] ? source : 'manual', at: new Date().toISOString() };
+  if (ref) win.ref = String(ref).slice(0, 200);
+  if (url && /^https:\/\//.test(url)) win.url = String(url).slice(0, 500);
   return { ...state, wins: [...(state.wins || []), win] };
 }
 

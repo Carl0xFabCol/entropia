@@ -60,7 +60,10 @@ js/store.js             datos en localStorage y cambios sobre ellos
 js/backup.js            copia de seguridad: crear, leer y validar el archivo
 js/money.js             finanzas: importes, categorías, resúmenes y patrimonio
 js/export-md.js         notas del día y de la semana en Markdown
-js/vault.js             guardar notas en una carpeta (vault de Obsidian)
+js/vault.js             guardar notas en una carpeta (vault de Obsidian) y carpeta puente
+js/bridge.js            puente con agentes externos: herramientas MCP, bandeja y foto de datos
+js/github.js            conector con GitHub: commits y PR fusionados como logros
+mcp/server.js           servidor MCP por stdio (Node, sin dependencias)
 js/dates.js             fechas locales 'YYYY-MM-DD', semana de lunes a domingo
 js/reminders.js         avisos del navegador
 tests/                  pruebas con node:test
@@ -73,6 +76,41 @@ Todo vive en el dispositivo (`localStorage`, clave `entropia:v1`). No hay cuenta
 Formato del archivo: `{ "app": "entropia", "format": 1, "exportedAt": "…", "data": { …estado… } }`. También se aceptan las copias de la versión 0.1 (el estado sin cabecera). La lógica está en `js/backup.js`.
 
 Los avisos llegan mientras el navegador mantiene viva la app. Los avisos con la app cerrada del todo necesitan notificaciones push con servidor, previstas para cuando haya cuenta y sincronización.
+
+## Agentes externos (MCP)
+
+Entropía no tiene servidor: los datos viven en el navegador. Para que Claude Code, Claude Desktop, Codex, Cursor u otro cliente MCP lean tus proyectos y apunten logros, la app comparte una carpeta (la del vault, en Chrome o Edge de escritorio):
+
+- `Entropía/estado.json`: foto de tus datos que escribe la app (mismo formato que la copia de seguridad). Se actualiza sola unos segundos después de cada cambio.
+- `Entropía/bandeja.json`: cambios que piden los agentes. La app los aplica al abrirse, al volver a ella o con **Sincronizar ahora**, y vacía la bandeja.
+
+Actívalo en **Ajustes → Agentes externos (MCP)** y elige la carpeta. Después añade el servidor a tu agente (necesita Node y una copia de este repositorio):
+
+```bash
+claude mcp add entropia -- node /ruta/a/entropia/mcp/server.js --dir "/ruta/a/tu/vault"
+```
+
+En clientes con archivo de configuración (Claude Desktop, Cursor…):
+
+```json
+{ "mcpServers": { "entropia": { "command": "node", "args": ["/ruta/a/entropia/mcp/server.js", "--dir", "/ruta/a/tu/vault"] } } }
+```
+
+| Herramienta | Qué hace |
+| --- | --- |
+| `resumen` | Objetivos, tareas, proyectos con hitos abiertos, hoy y ayer |
+| `listar_proyectos` | Proyectos con enlaces, hitos y logros de los últimos 14 días |
+| `leer_progreso` | Cumplimiento de un tramo (semana, mes, año o fechas) |
+| `registrar_logro` | Apunta un logro (hasta 30 días atrás) con fuente, enlace y `ref` para no duplicar |
+| `crear_hito` | Crea un hito en un proyecto y devuelve su id |
+| `actualizar_hito` | Cambia nombre o fecha, o lo marca conseguido o abierto |
+| `pendientes` | Lo que está en la bandeja esperando a la app |
+
+Los agentes ven la foto con los cambios pendientes ya aplicados. Nada se borra desde fuera.
+
+## GitHub
+
+En **Ajustes → GitHub** (o con **Traer de GitHub** en un proyecto), Entropía mira los repositorios de GitHub enlazados a tus proyectos y apunta como logros los PR fusionados (uno por PR) y los commits (uno por día, que se reescribe si hay más). La primera vez mira 7 días; después, desde la última vez. Se repite sola al abrir la app si han pasado más de 3 horas. Sin token solo ve repositorios públicos; con un token *fine-grained* de solo lectura (Contents y Pull requests) también los privados, y cuenta solo tus commits. El token se guarda en el dispositivo (`entropia:github`) y no va en la copia.
 
 ## Licencias
 

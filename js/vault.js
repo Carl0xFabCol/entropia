@@ -52,3 +52,34 @@ export async function writeToVault(sub, name, text, { choose = false } = {}) {
   await w.close();
   return `${dir.name}/${FOLDER}/${sub}/${name}`;
 }
+
+/**
+ * Carpeta «Entropía» del vault para el puente con agentes externos (MCP).
+ * Sin `ask` no abre ningún diálogo: devuelve null si falta la carpeta o el permiso
+ * (pedir permiso necesita un toque de la persona).
+ */
+export async function bridgeFolder({ ask = false, choose = false } = {}) {
+  let dir = choose ? null : await savedVault();
+  if (dir) {
+    const opts = { mode: 'readwrite' };
+    let ok = (await dir.queryPermission?.(opts)) === 'granted';
+    if (!ok && ask) ok = (await dir.requestPermission?.(opts)) === 'granted';
+    if (!ok) dir = null;
+  }
+  if (!dir) {
+    if (!ask) return null;
+    dir = await window.showDirectoryPicker({ id: 'entropia-vault', mode: 'readwrite' });
+    try { await idb('readwrite', (s) => s.put(dir, 'vault')); } catch { /* se pedirá otra vez */ }
+  }
+  return { root: dir.name, dir: await dir.getDirectoryHandle(FOLDER, { create: true }) };
+}
+
+export async function readText(dir, name) {
+  try { return await (await (await dir.getFileHandle(name)).getFile()).text(); } catch { return null; }
+}
+
+export async function writeText(dir, name, text) {
+  const w = await (await dir.getFileHandle(name, { create: true })).createWritable();
+  await w.write(text);
+  await w.close();
+}
