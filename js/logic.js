@@ -255,3 +255,51 @@ export function toCSV(state) {
   }
   return rows.map((r) => r.map(esc).join(',')).join('\n');
 }
+
+// ——— Modos de Hoy según la hora ———
+export const DAY_MODES = ['planear', 'hacer', 'cerrar'];
+export const MODE_DEFAULTS = { auto: true, planear: '06:00', hacer: '11:00', cerrar: '20:00' };
+
+/** «HH:MM» a minutos desde medianoche; null si no es una hora. */
+export function toMin(t) {
+  const m = /^(\d{1,2}):(\d{2})$/.exec(t || '');
+  if (!m || Number(m[1]) > 23 || Number(m[2]) > 59) return null;
+  return Number(m[1]) * 60 + Number(m[2]);
+}
+
+/** Horas de los modos con sus valores por defecto; si no van en orden, vuelven las de siempre. */
+export function modeConfig(settings) {
+  const c = { ...MODE_DEFAULTS, ...(settings?.dayModes || {}) };
+  const [a, b, d] = DAY_MODES.map((m) => toMin(c[m]));
+  const auto = c.auto !== false;
+  if (a == null || b == null || d == null || !(a < b && b < d)) return { ...MODE_DEFAULTS, auto };
+  return { auto, planear: c.planear, hacer: c.hacer, cerrar: c.cerrar };
+}
+
+/** El modo que toca a una hora: de madrugada sigue el de cerrar el día. */
+export function modeAt(min, cfg) {
+  if (min >= toMin(cfg.cerrar) || min < toMin(cfg.planear)) return 'cerrar';
+  return min >= toMin(cfg.hacer) ? 'hacer' : 'planear';
+}
+
+/**
+ * Lo siguiente pendiente: una tarea con hora que toca ya (de 30 min antes a 1 h después),
+ * si no el foco del día, si no la primera sin hora, si no la próxima con hora.
+ */
+export function pickNext(items, log, focusId, nowMin) {
+  const pend = items.filter((it) => progress(it, log[it.id]) < 1);
+  if (!pend.length) return null;
+  const timed = pend.filter((it) => toMin(it.time) != null).sort((x, y) => toMin(x.time) - toMin(y.time));
+  const now = timed.find((it) => toMin(it.time) - nowMin <= 30 && nowMin - toMin(it.time) <= 60);
+  if (now) return now;
+  const focus = pend.find((it) => it.id === focusId);
+  if (focus) return focus;
+  return pend.find((it) => toMin(it.time) == null) || timed.find((it) => toMin(it.time) > nowMin) || pend[0];
+}
+
+/** Lo pendiente después de `next`: primero lo que tiene hora (en orden), luego el resto. */
+export function laterItems(items, log, next, n = 3) {
+  const pend = items.filter((it) => it !== next && progress(it, log[it.id]) < 1);
+  const t = (it) => toMin(it.time) ?? 99999;
+  return pend.sort((x, y) => t(x) - t(y)).slice(0, n);
+}

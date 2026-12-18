@@ -32,7 +32,7 @@ export function normalize(raw) {
   return {
     version: 1,
     goals: Array.isArray(raw.goals) ? raw.goals : [],
-    items: Array.isArray(raw.items) ? raw.items.map((it) => ({ pauses: [], end: null, target: null, unit: '', goalId: null, projectId: null, ...it })) : [],
+    items: Array.isArray(raw.items) ? raw.items.map((it) => ({ pauses: [], end: null, target: null, unit: '', goalId: null, projectId: null, time: null, ...it })) : [],
     logs: raw.logs && typeof raw.logs === 'object' ? raw.logs : {},
     notes: cleanNotes(raw.notes),
     breaks: Array.isArray(raw.breaks) ? raw.breaks.filter((b) => b && typeof b.from === 'string') : [],
