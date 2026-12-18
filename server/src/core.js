@@ -7,7 +7,7 @@
 // de las pruebas), así que todo se prueba con node:test.
 import { handle } from '../../mcp/server.js';
 import { readStateFile } from '../../js/bridge.js';
-import { parseRepo } from '../../js/github.js';
+import { parseRepo, reposOf } from '../../js/github.js';
 import { authRoutes, whoIs } from './auth.js';
 
 export const TOOLS = ['claude-code', 'codex'];
@@ -38,13 +38,14 @@ export function projectFor(state, { repo, cwd }) {
   const ps = (state?.projects || []).filter((p) => !p.archived);
   const r = String(repo || '').toLowerCase();
   if (r) {
-    const byRepo = ps.find((p) => parseRepo(p.links?.repo)?.toLowerCase() === r);
+    const byRepo = ps.find((p) => reposOf(p).some((x) => x.toLowerCase() === r));
     if (byRepo) return byRepo;
   }
   const folder = String(cwd || '').split(/[\\/]/).filter(Boolean).pop()?.toLowerCase();
   if (!folder) return null;
   const plain = (s) => s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]/g, '');
-  return ps.find((p) => plain(p.name) === plain(folder)) || null;
+  return ps.find((p) => plain(p.name) === plain(folder))
+    || ps.find((p) => reposOf(p).some((x) => plain(x.split('/')[1]) === plain(folder))) || null;
 }
 
 /** Limpia un evento de un hook. Devuelve el evento o { error }. */

@@ -11,6 +11,7 @@ import { uid, addWin, upsertMilestone, normalize, WIN_MAX } from './store.js';
 import { buildBaseContext, readProgress } from './ai-agent.js';
 import { makeBackup } from './backup.js';
 import { projectLastActivity } from './logic.js';
+import { reposOf } from './github.js';
 
 export const STATE_FILE = 'estado.json';
 export const INBOX_FILE = 'bandeja.json';
@@ -235,6 +236,7 @@ function projectsReport(state, today, all = false) {
     objetivo: p.goalId ? goals.get(p.goalId) || null : null,
     archivado: !!p.archived,
     enlaces: p.links || {},
+    repositorios: reposOf(p),
     ultima_actividad: projectLastActivity(state, p.id) || null,
     hitos: (state.milestones || []).filter((m) => m.projectId === p.id)
       .map((m) => ({ id: m.id, nombre: m.name, fecha: m.date || null, conseguido: m.done || null })),

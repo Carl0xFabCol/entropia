@@ -3,7 +3,7 @@
 // (admite CORS). Sin token sirve para repositorios públicos (60 consultas por hora); con un
 // token de solo lectura, también para los privados y solo con tus commits.
 import { addDays, toKey, todayKey } from './dates.js';
-import { addWin, WIN_MAX, recordActivity } from './store.js';
+import { addWin, WIN_MAX, recordActivity, uid } from './store.js';
 
 const KEY = 'entropia:github';
 const API = 'https://api.github.com';
@@ -30,9 +30,33 @@ export function parseRepo(url) {
   return m ? `${m[1]}/${m[2]}` : null;
 }
 
-/** Proyectos activos con repositorio de GitHub: [{ project, repo }]. */
+/** «dueño/repo» a partir de «dueño/repo» o de un enlace de GitHub, o null. */
+export function cleanRepo(v) {
+  const s = String(v || '').trim();
+  if (/^[\w.-]+\/[\w.-]+$/.test(s)) return s.replace(/\.git$/i, '');
+  return parseRepo(s);
+}
+
+/** Repositorios de un proyecto, sin repetir: `repos` y, de proyectos antiguos, `links.repo`. */
+export function reposOf(p) {
+  const out = [];
+  const seen = new Set();
+  for (const v of [...(Array.isArray(p?.repos) ? p.repos : []), p?.links?.repo]) {
+    const r = cleanRepo(v);
+    if (r && !seen.has(r.toLowerCase())) { seen.add(r.toLowerCase()); out.push(r); }
+  }
+  return out;
+}
+
+/** Proyectos activos con repositorio de GitHub: [{ project, repo }], uno por repo. */
 export function githubProjects(state) {
-  return (state.projects || []).filter((p) => !p.archived).map((p) => ({ project: p, repo: parseRepo(p.links?.repo) })).filter((x) => x.repo);
+  return (state.projects || []).filter((p) => !p.archived).flatMap((p) => reposOf(p).map((repo) => ({ project: p, repo })));
+}
+
+/** Proyectos (activos o no) que tienen este repositorio. */
+export function projectsWithRepo(state, repo) {
+  const r = String(repo || '').toLowerCase();
+  return (state.projects || []).filter((p) => reposOf(p).some((x) => x.toLowerCase() === r));
 }
 
 /** Desde qué día pedir: el día de la última sincronización (completo) o los últimos 7 días. */
@@ -146,14 +170,23 @@ export async function syncGithub(state, gh, { today = todayKey(), now = new Date
   }
   for (const { project, repo } of githubProjects(s)) {
     try {
-      const act = await fetchActivity(repo, { since: sinceDay(next.synced[project.id], today), token: next.token, login: next.login, fetchFn });
+      const key = `${project.id}:${repo.toLowerCase()}`;
+      const act = await fetchActivity(repo, { since: sinceDay(next.synced[key] || next.synced[project.id], today), token: next.token, login: next.login, fetchFn });
       // Los commits van al registro (cuántos por día); los PR fusionados siguen siendo logros.
       s = recordActivity(s, 'github', { [repo]: commitsByDay(act.commits, today) });
       const r = mergeWins(s, activityToWins({ prs: act.prs }, { repo, projectId: project.id, today }));
       s = r.state;
       added += r.added;
       updated += r.updated;
-      next.synced[project.id] = now.toISOString();
+      // Releases e hitos, si se pidieron al llevar el repo al proyecto.
+      if (project.gh?.releases || project.gh?.milestones) {
+        const extra = await fetchReleasesAndMilestones(repo, { token: next.token, fetchFn, releases: project.gh.releases, milestones: project.gh.milestones });
+        const rw = mergeWins(s, releasesToWins(extra.releases, { repo, projectId: project.id, today }));
+        s = rw.state;
+        added += rw.added;
+        s = mergeMilestones(s, extra.milestones, { repo, projectId: project.id });
+      }
+      next.synced[key] = now.toISOString();
     } catch (err) {
       errors.push({ project, error: err.message || 'No se pudo hablar con GitHub.' });
     }
@@ -271,4 +304,232 @@ export async function importHistory(state, years, { token, fetchFn, onYear } = {
     s = recordActivity(s, 'github', data);
   }
   return { state: s, repos, days: days.size };
+}
+
+// ——— Repositorios de la cuenta (pestaña Repositorios de Proyectos) ———
+
+const REPOS_KEY = 'entropia:repos';
+
+/** Lista de repos guardada (caché, no va en la copia): { at, who, list }. */
+export function loadRepoCache(storage = globalThis.localStorage) {
+  try {
+    const raw = JSON.parse(storage.getItem(REPOS_KEY) || 'null');
+    if (raw && Array.isArray(raw.list)) return { at: raw.at || null, who: raw.who || '', list: raw.list };
+  } catch { /* nada */ }
+  return { at: null, who: '', list: [] };
+}
+
+export function saveRepoCache(c, storage = globalThis.localStorage) {
+  try { storage.setItem(REPOS_KEY, JSON.stringify(c)); } catch { /* sin espacio */ }
+}
+
+/** Lo que guardamos de cada repo de la API. */
+export function slimRepo(r) {
+  return {
+    full: r.full_name, name: r.name, owner: r.owner?.login || r.full_name.split('/')[0], desc: String(r.description || '').slice(0, 200),
+    private: !!r.private, fork: !!r.fork, archived: !!r.archived, language: r.language || null, topics: Array.isArray(r.topics) ? r.topics.slice(0, 8) : [],
+    stars: r.stargazers_count || 0, issues: r.open_issues_count || 0, pushed: r.pushed_at || null, created: r.created_at || null,
+    url: r.html_url, branch: r.default_branch || 'main',
+  };
+}
+
+/**
+ * Todos los repos de la cuenta. Con token: los tuyos, de tus organizaciones y en los que
+ * colaboras, privados incluidos (un token «fine-grained» solo ve los que eligiste al crearlo).
+ * Sin token: los públicos del usuario. Ordenados por último push.
+ */
+export async function listRepos({ token = '', user = '', fetchFn, maxPages = 10 } = {}) {
+  if (!token && !user) throw new GithubError('Falta tu usuario de GitHub o un token.', 400);
+  const out = [];
+  for (let page = 1; page <= maxPages; page++) {
+    const path = token
+      ? `/user/repos?sort=pushed&per_page=100&page=${page}&affiliation=owner,collaborator,organization_member`
+      : `/users/${encodeURIComponent(user)}/repos?sort=pushed&per_page=100&page=${page}`;
+    const list = await githubApi(path, { token, fetchFn });
+    if (!Array.isArray(list) || !list.length) break;
+    out.push(...list.filter((r) => r && r.full_name).map(slimRepo));
+    if (list.length < 100) break;
+  }
+  return out.sort((a, b) => String(b.pushed || '').localeCompare(String(a.pushed || '')));
+}
+
+const soft = (p) => p.catch(() => null);
+
+/**
+ * Detalle de un repo para su pantalla: lenguajes, PR, releases, issues, milestones,
+ * ejecuciones de Actions y commits por semana del último año. Lo que falle queda en null.
+ */
+export async function fetchRepoDetail(repo, { token = '', fetchFn } = {}) {
+  const api = (path) => githubApi(`/repos/${repo}${path}`, { token, fetchFn });
+  const [info, languages, pulls, releases, issues, milestones, runs, weeks] = await Promise.all([
+    api(''), soft(api('/languages')), soft(api('/pulls?state=all&sort=updated&direction=desc&per_page=30')),
+    soft(api('/releases?per_page=20')), soft(api('/issues?state=open&per_page=30')), soft(api('/milestones?state=all&per_page=30')),
+    soft(api('/actions/runs?per_page=10')), soft(api('/stats/commit_activity')),
+  ]);
+  const arr = (x) => (Array.isArray(x) ? x : []);
+  return {
+    repo: slimRepo(info),
+    languages: languages && typeof languages === 'object' && !Array.isArray(languages) ? languages : {},
+    pulls: arr(pulls).map((p) => ({ number: p.number, title: String(p.title || ''), state: p.merged_at ? 'merged' : p.state, at: p.merged_at || p.closed_at || p.updated_at || p.created_at, created: p.created_at, url: p.html_url, user: p.user?.login || '', draft: !!p.draft })),
+    releases: arr(releases).filter((r) => !r.draft).map(slimRelease),
+    issues: arr(issues).filter((i) => !i.pull_request).map((i) => ({ number: i.number, title: String(i.title || ''), at: i.created_at, url: i.html_url, comments: i.comments || 0 })),
+    milestones: arr(milestones).map(slimMilestone),
+    runs: arr(runs?.workflow_runs).map((r) => ({ id: r.id, name: r.name || r.path || 'Workflow', status: r.status, conclusion: r.conclusion, at: r.run_started_at || r.created_at, url: r.html_url, branch: r.head_branch || '' })),
+    // 202 mientras GitHub lo calcula: llega como objeto vacío.
+    weeks: Array.isArray(weeks) ? weeks.map((w) => ({ week: w.week, days: Array.isArray(w.days) ? w.days : [], total: w.total || 0 })) : null,
+  };
+}
+
+function slimRelease(r) {
+  return { id: r.id, tag: String(r.tag_name || ''), name: String(r.name || r.tag_name || ''), at: r.published_at || r.created_at, url: r.html_url, pre: !!r.prerelease };
+}
+
+function slimMilestone(m) {
+  return { number: m.number, title: String(m.title || ''), state: m.state, due: m.due_on || null, closed: m.closed_at || null, open: m.open_issues || 0, done: m.closed_issues || 0, url: m.html_url };
+}
+
+/** Releases publicadas y milestones de un repo (para la sincronización periódica). */
+export async function fetchReleasesAndMilestones(repo, { token = '', fetchFn, releases = true, milestones = true } = {}) {
+  const api = (path) => githubApi(`/repos/${repo}${path}`, { token, fetchFn });
+  const [rel, ms] = await Promise.all([
+    releases ? soft(api('/releases?per_page=50')) : null,
+    milestones ? soft(api('/milestones?state=all&per_page=50')) : null,
+  ]);
+  return {
+    releases: (Array.isArray(rel) ? rel : []).filter((r) => !r.draft).map(slimRelease),
+    milestones: (Array.isArray(ms) ? ms : []).map(slimMilestone),
+  };
+}
+
+/** Un logro por release publicada. */
+export function releasesToWins(releases = [], { repo, projectId = null, today = todayKey() }) {
+  const name = repo.split('/')[1];
+  return releases.filter((r) => r.at && !r.pre).map((r) => {
+    const label = r.name && r.name !== r.tag ? `${r.tag} «${r.name}»` : r.tag;
+    return { date: toKey(new Date(r.at)), projectId, source: 'github', ref: `github:${repo}@${r.tag}`, url: r.url, text: clip(`Release ${label} publicada en ${name}`, WIN_MAX) };
+  }).filter((w) => w.date <= today);
+}
+
+/** Milestones → hitos del proyecto (sin duplicar: `ref`). Se cierran y se renombran solos. */
+export function mergeMilestones(state, milestones = [], { repo, projectId }) {
+  let list = state.milestones || [];
+  let changed = false;
+  for (const m of milestones) {
+    if (!m.title) continue;
+    const ref = `github:${repo}:ms:${m.number}`;
+    const date = m.due ? toKey(new Date(m.due)) : null;
+    const done = m.state === 'closed' ? toKey(new Date(m.closed || Date.now())) : null;
+    const old = list.find((x) => x.ref === ref);
+    if (old) {
+      const upd = { ...old, name: m.title.slice(0, 80), date, done, projectId };
+      if (upd.name !== old.name || upd.date !== old.date || upd.done !== old.done || upd.projectId !== old.projectId) {
+        list = list.map((x) => (x === old ? upd : x));
+        changed = true;
+      }
+    } else {
+      list = [...list, { id: uid(), projectId, name: m.title.slice(0, 80), date, done, ref }];
+      changed = true;
+    }
+  }
+  return changed ? { ...state, milestones: list } : state;
+}
+
+/** Commits por día de un repo (solo los tuyos si hay `login`), desde `since` o desde el principio. */
+export async function fetchCommitDays(repo, { since = null, token = '', login = '', fetchFn, maxPages = 30, today = todayKey() } = {}) {
+  const days = {};
+  for (let page = 1; page <= maxPages; page++) {
+    const q = new URLSearchParams({ per_page: '100', page: String(page) });
+    if (since) q.set('since', new Date(`${since}T00:00:00`).toISOString());
+    if (login) q.set('author', login);
+    const list = await githubApi(`/repos/${repo}/commits?${q}`, { token, fetchFn });
+    if (!Array.isArray(list) || !list.length) break;
+    for (const c of list) {
+      if ((c.parents || []).length > 1) continue;
+      const at = c.commit?.author?.date || c.commit?.committer?.date;
+      if (!at) continue;
+      const d = toKey(new Date(at));
+      if (d <= today) days[d] = (days[d] || 0) + 1;
+    }
+    if (list.length < 100) break;
+  }
+  return days;
+}
+
+/** PR fusionadas de un repo (tuyas si hay `login`), de la más reciente hacia atrás. */
+export async function fetchMergedPrs(repo, { since = null, token = '', login = '', fetchFn, maxPages = 5 } = {}) {
+  const out = [];
+  for (let page = 1; page <= maxPages; page++) {
+    const list = await githubApi(`/repos/${repo}/pulls?state=closed&sort=updated&direction=desc&per_page=100&page=${page}`, { token, fetchFn });
+    if (!Array.isArray(list) || !list.length) break;
+    for (const p of list) {
+      if (!p.merged_at) continue;
+      if (since && toKey(new Date(p.merged_at)) < since) continue;
+      if (login && p.user?.login?.toLowerCase() !== login.toLowerCase()) continue;
+      out.push({ number: p.number, title: String(p.title || '').trim(), at: p.merged_at, url: p.html_url });
+    }
+    if (list.length < 100) break;
+  }
+  return out;
+}
+
+export const IMPORT_DEFAULTS = { commits: true, prs: true, releases: true, milestones: true };
+
+/**
+ * Lleva un repo a un proyecto: lo añade a `repos` y trae lo elegido en `opts`
+ * ({ commits, prs, releases, milestones }) desde `since` (YYYY-MM-DD) o desde el principio.
+ * Devuelve { state, commits, wins, milestones }.
+ */
+export async function importRepo(state, repo, projectId, opts = IMPORT_DEFAULTS, { since = null, token = '', login = '', fetchFn, today = todayKey() } = {}) {
+  let s = linkRepo(state, projectId, repo, opts);
+  const out = { commits: 0, wins: 0, milestones: 0 };
+  if (opts.commits) {
+    const days = await fetchCommitDays(repo, { since, token, login, fetchFn, today });
+    out.commits = Object.values(days).reduce((a, b) => a + b, 0);
+    s = recordActivity(s, 'github', { [repo]: days });
+  }
+  if (opts.prs) {
+    const prs = await fetchMergedPrs(repo, { since, token, login, fetchFn });
+    const r = mergeWins(s, activityToWins({ prs }, { repo, projectId, today }));
+    s = r.state;
+    out.wins += r.added;
+  }
+  if (opts.releases || opts.milestones) {
+    const extra = await fetchReleasesAndMilestones(repo, { token, fetchFn, releases: opts.releases, milestones: opts.milestones });
+    const r = mergeWins(s, releasesToWins(extra.releases.filter((x) => !since || toKey(new Date(x.at)) >= since), { repo, projectId, today }));
+    s = r.state;
+    out.wins += r.added;
+    const before = (s.milestones || []).length;
+    s = mergeMilestones(s, extra.milestones, { repo, projectId });
+    out.milestones = (s.milestones || []).length - before;
+  }
+  return { state: s, ...out };
+}
+
+/** Añade un repo a un proyecto (y recuerda qué traer de él en cada sincronización). */
+export function linkRepo(state, projectId, repo, opts = null) {
+  return {
+    ...state,
+    projects: (state.projects || []).map((p) => {
+      if (p.id !== projectId) return p;
+      const repos = reposOf(p);
+      const has = repos.some((r) => r.toLowerCase() === repo.toLowerCase());
+      const links = { ...(p.links || {}) };
+      delete links.repo;
+      const gh = opts ? { releases: !!(opts.releases || p.gh?.releases), milestones: !!(opts.milestones || p.gh?.milestones) } : p.gh;
+      return { ...p, links, repos: has ? repos : [...repos, repo], ...(gh ? { gh } : {}) };
+    }),
+  };
+}
+
+/** Quita un repo de un proyecto. Lo traído (commits, logros, hitos) se queda. */
+export function unlinkRepo(state, projectId, repo) {
+  return {
+    ...state,
+    projects: (state.projects || []).map((p) => {
+      if (p.id !== projectId) return p;
+      const links = { ...(p.links || {}) };
+      delete links.repo;
+      return { ...p, links, repos: reposOf(p).filter((r) => r.toLowerCase() !== repo.toLowerCase()) };
+    }),
+  };
 }
