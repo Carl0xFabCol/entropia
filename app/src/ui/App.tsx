@@ -25,7 +25,7 @@ export function App({ store, migrated }: { store: Store; migrated: boolean }) {
     <div class="shell">
       <main class="main">
         <p class="preview">
-          Vista previa de la versión nueva. {migrated ? 'Lee tus datos de la app actual sin cambiarlos.' : 'Aún no hay datos: empieza en la app actual.'} <a href="../">Volver a la app</a>
+          Versión nueva en construcción. Para marcar tareas, apuntar gastos o usar la IA, abre la <a href="./antigua/">versión anterior</a>: {migrated ? 'lo que hagas allí se ve aquí.' : 'empieza allí y tus datos aparecerán aquí.'}
         </p>
         {modId && getModule(modId) ? <ModuleScreen id={modId} ctx={ctx} store={store} today={today} />
           : route === 'modulos' ? <Modulos ctx={ctx} store={store} />

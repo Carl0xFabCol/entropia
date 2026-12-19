@@ -101,7 +101,7 @@ export function ModuleScreen({ id, ctx, store, today }: { id: string; ctx: Ctx; 
         <span class="muted">{m.id === 'rutina' ? 'Lo programado y lo cumplido cada día' : 'Días con actividad de este módulo'}</span>
         <MiniMap ctx={ctx} today={today} only={id} />
       </div>
-      {S ? <S ctx={ctx} today={today} /> : <p class="preview">La pantalla completa de {m.name} llega en la fase 2. Mientras, está en la <a href="../">app actual</a>.</p>}
+      {S ? <S ctx={ctx} today={today} /> : <p class="preview">La pantalla completa de {m.name} llega en la fase 2. Mientras, está en la <a href="./antigua/">versión anterior</a>.</p>}
     </>
   );
 }
