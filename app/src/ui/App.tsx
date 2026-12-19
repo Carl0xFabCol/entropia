@@ -9,10 +9,11 @@ import { AiScreen } from './Ai';
 import { Mapa } from './Mapa';
 import { Ajustes } from './Ajustes';
 import type { AiStore } from '../ai/bridge';
+import type { Connections } from '../sync/connections';
 
 const routeOf = () => location.hash.replace(/^#\/?/, '');
 
-export function App({ store, ai }: { store: Store; ai: AiStore }) {
+export function App({ store, ai, conn }: { store: Store; ai: AiStore; conn: Connections }) {
   const [state, setState] = useState(store.state);
   const [route, setRoute] = useState(routeOf());
   useEffect(() => store.subscribe(setState), [store]);
@@ -21,13 +22,20 @@ export function App({ store, ai }: { store: Store; ai: AiStore }) {
     addEventListener('hashchange', on);
     return () => removeEventListener('hashchange', on);
   }, []);
-  const [toast, setToast] = useState<string | null>(null);
+  const [toast, setToast] = useState<{ msg: string; undo: boolean } | null>(null);
   const timer = useRef<number | undefined>(undefined);
-  const onDone = (msg: string) => {
-    setToast(msg);
+  const onDone = (msg: string, undo = true) => {
+    setToast({ msg, undo });
     clearTimeout(timer.current);
     timer.current = window.setTimeout(() => setToast(null), 5000);
   };
+  // Avisos que llegan de fuera (sincronización, GitHub, vueltas de inicio de sesión).
+  useEffect(() => {
+    const on = () => { const q: string[] = (window as any).__avisos || []; const msg = q.splice(0).pop(); if (msg) onDone(msg, false); };
+    on();
+    addEventListener('entropia:aviso', on);
+    return () => removeEventListener('entropia:aviso', on);
+  }, []);
   const undo = () => { store.undo(); setToast(null); };
   const theme = (state.core.settings as any).theme === 'light' ? 'light' : 'dark';
   useEffect(() => {
@@ -42,19 +50,19 @@ export function App({ store, ai }: { store: Store; ai: AiStore }) {
     <div class="shell">
       <main class={`main${route === 'ia' ? ' ia' : ''}`}>
         {route !== 'ia' && <p class="preview">
-          Versión nueva en construcción. Ya tiene casi todo. La cuenta, GitHub, el servidor de agentes y el Panel siguen en la <a href="./antigua/">versión anterior</a>: las dos comparten tus datos.
+          Versión nueva en construcción. Ya tiene casi todo. El Panel sigue en la <a href="./antigua/">versión anterior</a>: las dos comparten tus datos.
         </p>}
         {route === 'ia' ? <AiScreen store={store} ai={ai} today={today} onDone={onDone} />
           : modId && getModule(modId) ? <ModuleScreen id={modId} ctx={ctx} store={store} today={today} onDone={onDone} />
-          : route === 'ajustes' ? <Ajustes store={store} ai={ai} today={today} onDone={onDone} />
+          : route === 'ajustes' ? <Ajustes store={store} ai={ai} conn={conn} today={today} onDone={onDone} />
           : route === 'mapa' ? <Mapa ctx={ctx} today={today} store={store} onDone={onDone} />
           : route === 'modulos' ? <Modulos ctx={ctx} store={store} />
           : <Inicio ctx={ctx} today={today} store={store} onDone={onDone} />}
       </main>
       {toast && (
         <div class="toast" role="status">
-          <span>{toast}</span>
-          {store.canUndo && <button onClick={undo}>Deshacer</button>}
+          <span>{toast.msg}</span>
+          {toast.undo && store.canUndo && <button onClick={undo}>Deshacer</button>}
         </div>
       )}
       {route !== 'ia' && <Dock route={route} hint={hint} />}
