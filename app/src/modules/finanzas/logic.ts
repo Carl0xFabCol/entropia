@@ -54,3 +54,39 @@ export function monthSummary(s: FinanzasState, ym: string) {
   const last = `${ym}-${String(new Date(y, m, 0).getDate()).padStart(2, '0')}`;
   return { ym, ...periodSummary(s, `${ym}-01`, last) };
 }
+
+/** "2,40", "2.40", "1.200,50", "3 €" → céntimos (entero > 0) o null. Igual que en la v1. */
+export function parseAmount(raw: unknown): number | null {
+  if (typeof raw === 'number') return Number.isFinite(raw) && raw > 0 && raw <= 1e9 ? Math.round(raw * 100) : null;
+  let t = String(raw ?? '').replace(/[€\s]/g, '').replace(/eur(os)?$/i, '');
+  if (!t) return null;
+  if (t.includes(',')) t = t.replace(/\./g, '').replace(',', '.');
+  else if (/^\d{1,3}(\.\d{3})+$/.test(t)) t = t.replace(/\./g, '');
+  const n = Number(t);
+  if (!Number.isFinite(n) || n <= 0 || n > 1e9) return null;
+  return Math.round(n * 100);
+}
+
+/** Añade o sustituye un movimiento (por id). */
+export function upsertMovement(s: FinanzasState, m: Movement): FinanzasState {
+  const full: Movement = { ...m, category: m.category || OTHER, note: (m.note || '').trim().slice(0, 80), projectId: m.projectId || null, via: m.via || 'manual' };
+  const exists = s.money.some((x) => x.id === m.id);
+  return { ...s, money: exists ? s.money.map((x) => (x.id === m.id ? full : x)) : [...s.money, full] };
+}
+
+export function deleteMovement(s: FinanzasState, id: string): FinanzasState {
+  return { ...s, money: s.money.filter((m) => m.id !== id) };
+}
+
+export function assetSummary(s: FinanzasState) {
+  const activos = s.assets.filter((a) => a.kind !== 'deuda');
+  const deudas = s.assets.filter((a) => a.kind === 'deuda');
+  const total = (xs: Asset[]) => xs.reduce((n, a) => n + a.value, 0);
+  return { activos: total(activos), deudas: total(deudas), neto: total(activos) - total(deudas), list: s.assets };
+}
+
+export function addMonths(ym: string, n: number): string {
+  const [y, m] = ym.split('-').map(Number);
+  const d = new Date(y, m - 1 + n, 1);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+}

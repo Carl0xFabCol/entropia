@@ -1,6 +1,7 @@
 import { useState } from 'preact/hooks';
 import { allModules, getModule } from '../core/registry';
-import { isEnabled, makeCtx, setEnabled } from '../core/state';
+import { isEnabled, makeCtx, setEnabled, updateModule } from '../core/state';
+import { NOTE_MAX, setNote, type NotasState } from '../modules/notas';
 import { addDays, shortLongDate } from '../core/dates';
 import { dayCell } from '../core/map';
 import type { Ctx, TodayItem } from '../core/types';
@@ -66,6 +67,7 @@ export function Inicio({ ctx, today, store, onDone }: { ctx: Ctx; today: string;
           );
         })}
       </section>
+      {isEnabled(ctx.state, 'notas') && <DayNote key={key} ctx={ctx} day={key} isToday={day === 'hoy'} store={store} onDone={onDone} />}
       <div class="grid2">
         {mods.filter((m) => m.Widget).map((m) => {
           const W = m.Widget!;
@@ -73,6 +75,24 @@ export function Inicio({ ctx, today, store, onDone }: { ctx: Ctx; today: string;
         })}
       </div>
     </>
+  );
+}
+
+/** Nota del día: una línea, se guarda al salir del campo o con Intro. */
+function DayNote({ ctx, day, isToday, store, onDone }: { ctx: Ctx; day: string; isToday: boolean; store: Store; onDone: (msg: string) => void }) {
+  const saved = ctx.get<NotasState>('notas')?.notes[day] || '';
+  const [text, setText] = useState(saved);
+  const commit = () => {
+    if (text.trim() === saved) return;
+    if (store.update((s) => updateModule<NotasState>(s, 'notas', (n) => setNote(n, day, text)))) onDone(text.trim() ? 'Nota guardada' : 'Nota borrada');
+  };
+  return (
+    <label class="note">
+      <span class="muted">Nota {isToday ? 'de hoy' : 'de ayer'}</span>
+      <input class="input" maxLength={NOTE_MAX} placeholder="Una línea para recordar el día" value={text}
+        onInput={(e) => setText(e.currentTarget.value)} onBlur={commit}
+        onKeyDown={(e) => { if (e.key === 'Enter') (e.currentTarget as HTMLInputElement).blur(); }} />
+    </label>
   );
 }
 
@@ -110,7 +130,7 @@ export function Modulos({ ctx, store }: { ctx: Ctx; store: Store }) {
   );
 }
 
-export function ModuleScreen({ id, ctx, store, today }: { id: string; ctx: Ctx; store: Store; today: string }) {
+export function ModuleScreen({ id, ctx, store, today, onDone }: { id: string; ctx: Ctx; store: Store; today: string; onDone: (msg: string) => void }) {
   const m = getModule(id);
   if (!m) return <p>No existe ese módulo. <a href="#/modulos">Volver a Módulos</a></p>;
   const S = m.Screen;
@@ -126,7 +146,7 @@ export function ModuleScreen({ id, ctx, store, today }: { id: string; ctx: Ctx; 
         <span class="muted">{m.id === 'rutina' ? 'Lo programado y lo cumplido cada día' : 'Días con actividad de este módulo'}</span>
         <MiniMap ctx={ctx} today={today} only={id} />
       </div>
-      {S ? <S ctx={ctx} today={today} /> : <p class="preview">La pantalla completa de {m.name} llega en la fase 2. Mientras, está en la <a href="./antigua/">versión anterior</a>.</p>}
+      {S ? <S ctx={ctx} today={today} store={store} onDone={onDone} /> : <p class="preview">La pantalla completa de {m.name} llega en la fase 2. Mientras, está en la <a href="./antigua/">versión anterior</a>.</p>}
     </>
   );
 }
