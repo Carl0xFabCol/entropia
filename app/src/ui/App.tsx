@@ -49,9 +49,6 @@ export function App({ store, ai, conn }: { store: Store; ai: AiStore; conn: Conn
   return (
     <div class="shell">
       <main class={`main${route === 'ia' ? ' ia' : ''}`}>
-        {route !== 'ia' && <p class="preview">
-          Esta es la versión nueva y ya hace todo lo de la anterior. La <a href="./antigua/">versión anterior</a> sigue abierta unos días más con los mismos datos.
-        </p>}
         {route === 'ia' ? <AiScreen store={store} ai={ai} today={today} onDone={onDone} />
           : modId && getModule(modId) ? <ModuleScreen id={modId} ctx={ctx} store={store} today={today} onDone={onDone} />
           : route === 'ajustes' ? <Ajustes store={store} ai={ai} conn={conn} today={today} onDone={onDone} />

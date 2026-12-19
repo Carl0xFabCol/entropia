@@ -159,7 +159,7 @@ export function ModuleScreen({ id, ctx, store, today, onDone }: { id: string; ct
           <MiniMap ctx={ctx} today={today} only={id} />
         </div>
       )}
-      {S ? <S ctx={ctx} today={today} store={store} onDone={onDone} /> : <p class="preview">La pantalla completa de {m.name} llega en la fase 2. Mientras, está en la <a href="./antigua/">versión anterior</a>.</p>}
+      {S ? <S ctx={ctx} today={today} store={store} onDone={onDone} /> : <p class="muted">{m.description}</p>}
     </>
   );
 }
