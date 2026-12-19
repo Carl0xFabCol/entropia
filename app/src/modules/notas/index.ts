@@ -31,3 +31,11 @@ export const notas: ModuleDef<NotasState> = {
   Widget: NotasWidget,
   tools: ['escribir_nota'],
 };
+
+/** Nota del día: una línea para recordar qué pasó. Vacía la borra. Igual que en la v1. */
+export function setNote(s: NotasState, key: string, text: string): NotasState {
+  const notes = { ...s.notes };
+  const t = String(text || '').trim().slice(0, NOTE_MAX);
+  if (t) notes[key] = t; else delete notes[key];
+  return { notes };
+}

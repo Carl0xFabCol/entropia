@@ -1,5 +1,6 @@
 import type { ComponentType } from 'preact';
 import type { DayKey } from './dates';
+import type { Store } from './store';
 
 /** Objetivo: el paraguas de tareas y proyectos de cualquier módulo. */
 export interface Goal { id: string; name: string; color?: string; [k: string]: unknown }
@@ -76,8 +77,11 @@ export interface ModuleDef<S = unknown> {
   /** Claves de ajustes de la v1 que pasan a ser suyas. */
   settingsKeys?: string[];
   Widget?: ComponentType<{ ctx: Ctx; today: DayKey }>;
-  Screen?: ComponentType<{ ctx: Ctx; today: DayKey }>;
+  Screen?: ComponentType<ScreenProps>;
 }
+
+/** Lo que recibe la pantalla de un módulo: los datos, el almacén para cambiarlos y el aviso con Deshacer. */
+export interface ScreenProps { ctx: Ctx; today: DayKey; store: Store; onDone: (msg: string) => void }
 
 /** Forma de los datos de la versión 1 tal y como los deja js/store.js normalize(). */
 export interface V1State {

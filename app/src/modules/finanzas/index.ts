@@ -1,5 +1,6 @@
 import type { ModuleDef } from '../../core/types';
 import { FinanzasWidget } from './Widget';
+import { FinanzasScreen } from './Screen';
 import { DAY_RE } from '../../core/dates';
 import type { Asset, FinanzasState, Movement } from './logic';
 
@@ -32,5 +33,6 @@ export const finanzas: ModuleDef<FinanzasState> = {
     return { scheduled: 0, progress: 0, complete: 0, count: n };
   },
   Widget: FinanzasWidget,
+  Screen: FinanzasScreen,
   tools: ['apuntar_movimiento', 'actualizar_patrimonio', 'leer_finanzas'],
 };

@@ -252,3 +252,37 @@ describe('acciones', () => {
     expect(store.canUndo).toBe(false);
   });
 });
+
+describe('Finanzas y Notas', async () => {
+  const money = await import('../../../js/money.js');
+  const fin = await import('../modules/finanzas/logic');
+  const notas = await import('../modules/notas');
+  const { updateModule } = await import('./state');
+
+  test('los importes se leen igual que en la v1', () => {
+    for (const raw of ['2,40', '2.40', '1.200,50', '3 €', '1.200', '0', '-3', 'abc', '12 euros', 7.5, '']) {
+      expect({ raw, v: fin.parseAmount(raw) }).toEqual({ raw, v: money.parseAmount(raw) });
+    }
+  });
+
+  test('apuntar, editar y borrar un movimiento, y la v1 lo ve', () => {
+    let s = fromV1(fixtureV1());
+    const m = { id: 'n1', kind: 'gasto', amount: 240, date: TODAY, category: 'Comida', note: '  Café  ', projectId: null, via: 'manual' } as any;
+    s = updateModule<any>(s, 'finanzas', (f) => fin.upsertMovement(f, m));
+    s = updateModule<any>(s, 'finanzas', (f) => fin.upsertMovement(f, { ...m, amount: 300 }));
+    const v1 = normalizeV1(JSON.parse(JSON.stringify(toV1(s))));
+    expect(v1.money.filter((x: any) => x.id === 'n1')).toEqual([{ ...m, amount: 300, note: 'Café' }]);
+    expect(money.monthSummary(v1, TODAY.slice(0, 7)).gastos).toBe(fin.monthSummary((s.modules as any).finanzas, TODAY.slice(0, 7)).gastos);
+    s = updateModule<any>(s, 'finanzas', (f) => fin.deleteMovement(f, 'n1'));
+    expect((s.modules as any).finanzas.money.some((x: any) => x.id === 'n1')).toBe(false);
+  });
+
+  test('la nota del día se recorta y vacía se borra', () => {
+    let n = notas.setNote({ notes: {} }, TODAY, '  Hola  ');
+    expect(n.notes[TODAY]).toBe('Hola');
+    n = notas.setNote(n, TODAY, 'x'.repeat(400));
+    expect(n.notes[TODAY]).toHaveLength(notas.NOTE_MAX);
+    n = notas.setNote(n, TODAY, '   ');
+    expect(n.notes).toEqual({});
+  });
+});

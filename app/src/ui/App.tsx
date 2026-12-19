@@ -33,9 +33,9 @@ export function App({ store, migrated }: { store: Store; migrated: boolean }) {
     <div class="shell">
       <main class="main">
         <p class="preview">
-          Versión nueva en construcción. Aquí ya marcas tareas y cierras hitos. Para apuntar gastos o usar la IA, abre la <a href="./antigua/">versión anterior</a>: {migrated ? 'las dos comparten tus datos.' : 'empieza allí y tus datos aparecerán aquí.'}
+          Versión nueva en construcción. Aquí ya marcas tareas, apuntas gastos y escribes la nota del día. Para la IA y lo demás, abre la <a href="./antigua/">versión anterior</a>: las dos comparten tus datos.
         </p>
-        {modId && getModule(modId) ? <ModuleScreen id={modId} ctx={ctx} store={store} today={today} />
+        {modId && getModule(modId) ? <ModuleScreen id={modId} ctx={ctx} store={store} today={today} onDone={onDone} />
           : route === 'modulos' ? <Modulos ctx={ctx} store={store} />
           : <Inicio ctx={ctx} today={today} store={store} onDone={onDone} />}
       </main>

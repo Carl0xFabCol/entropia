@@ -139,3 +139,8 @@ export function setEnabled(state: StateV2, id: string, on: boolean): StateV2 {
 export function updateModule<S>(state: StateV2, id: string, fn: (s: S) => S): StateV2 {
   return { ...state, modules: { ...state.modules, [id]: fn(state.modules[id] as S) } };
 }
+
+export function uid(): string {
+  if (typeof globalThis.crypto?.randomUUID === "function") return globalThis.crypto.randomUUID();
+  return Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
+}

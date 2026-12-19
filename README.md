@@ -54,7 +54,7 @@ Entropía pasa a ser un ERP personal asistido por IA y dividido en módulos. La 
 
 - **Núcleo** (`app/src/core`): registro de módulos, datos v2 (`entropia:v2`: núcleo + una parte por módulo), migración desde la v1 con copia intacta previa (`entropia:v1-antes-de-v2`), almacén con deshacer y el mapa como suma de capas.
 - **Módulos** (`app/src/modules`): Rutina, Proyectos, Finanzas y Notas. Cada uno declara sus datos, cómo migran, su capa del mapa, lo que toca hoy, sus herramientas de IA y su widget. Añadir uno es registrarlo en `modules/index.ts`.
-- **Estado**: la versión nueva ya marca tareas de hoy y ayer y cierra hitos, con Deshacer. Guarda en `entropia:v1`, el formato de la anterior, así las dos ven siempre lo mismo. Apuntar gastos, la IA y el inicio de sesión siguen en `/antigua/` por ahora. Las pruebas comparan el mapa de la v2 con el de la v1 día a día.
+- **Estado**: la versión nueva ya marca tareas de hoy y ayer, cierra hitos, apunta gastos e ingresos (pantalla de Finanzas) y guarda la nota del día, con Deshacer. Guarda en `entropia:v1`, el formato de la anterior, así las dos ven siempre lo mismo. La IA, editar tareas, proyectos y patrimonio, y el inicio de sesión siguen en `/antigua/` por ahora. Las pruebas comparan el mapa de la v2 con el de la v1 día a día.
 - En la raíz, `sw.js` es un service worker que se da de baja solo: limpia la caché de la versión anterior en quien la tuviera instalada. La versión nueva aún no funciona sin conexión.
 
 ```bash
