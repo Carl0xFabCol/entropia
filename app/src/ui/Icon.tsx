@@ -13,4 +13,7 @@ export const ICONS = {
   back: 'M15 6l-6 6 6 6',
   check: 'M5 12l5 5L20 7',
   plus: 'M12 5v14M5 12h14',
+  send: 'M5 12h14M13 6l6 6-6 6',
+  stop: 'M7 7h10v10H7z',
+  down: 'M6 9l6 6 6-6',
 };
