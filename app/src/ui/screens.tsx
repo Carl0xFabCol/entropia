@@ -1,8 +1,9 @@
+import { useState } from 'preact/hooks';
 import { allModules, getModule } from '../core/registry';
-import { isEnabled, setEnabled } from '../core/state';
-import { shortLongDate } from '../core/dates';
+import { isEnabled, makeCtx, setEnabled } from '../core/state';
+import { addDays, shortLongDate } from '../core/dates';
 import { dayCell } from '../core/map';
-import type { Ctx } from '../core/types';
+import type { Ctx, TodayItem } from '../core/types';
 import type { Store } from '../core/store';
 import { MiniMap } from './MiniMap';
 import { Icon, ICONS } from './Icon';
@@ -12,11 +13,21 @@ function greeting(now = new Date()) {
   return h < 6 ? 'Buenas noches' : h < 14 ? 'Buenos días' : h < 21 ? 'Buenas tardes' : 'Buenas noches';
 }
 
-export function Inicio({ ctx, today }: { ctx: Ctx; today: string }) {
+export function Inicio({ ctx, today, store, onDone }: { ctx: Ctx; today: string; store: Store; onDone: (msg: string) => void }) {
+  const [day, setDay] = useState<'hoy' | 'ayer'>('hoy');
+  const key = day === 'hoy' ? today : addDays(today, -1);
   const mods = allModules().filter((m) => isEnabled(ctx.state, m.id));
-  const items = mods.flatMap((m) => m.today?.(ctx, today) || []);
+  const items = mods.flatMap((m) => m.today?.(ctx, key, today) || []);
   const cell = dayCell(ctx, today, today);
   const name = (id: string) => getModule(id)?.name || id;
+  const tap = (it: TodayItem) => {
+    const m = getModule(it.moduleId);
+    if (!m?.tap || it.kind === 'auto') return;
+    if (store.update((s) => m.tap!(s, it.id, key, today))) {
+      const after = getModule(it.moduleId)!.today!(makeCtx(store.state), key, today).find((x) => x.id === it.id);
+      onDone(after?.done ? `«${it.text}» hecho` : after && after.value ? `«${it.text}»: ${after.value} de ${after.target}` : `«${it.text}» desmarcado`);
+    }
+  };
   return (
     <>
       <div>
@@ -31,15 +42,29 @@ export function Inicio({ ctx, today }: { ctx: Ctx; today: string }) {
         <MiniMap ctx={ctx} today={today} />
       </div>
       <section class="tasks" aria-labelledby="hoy">
-        <div class="row"><h2 id="hoy">Lo que toca hoy</h2><span class="muted">de todos tus módulos</span></div>
-        {items.length === 0 && <p class="muted">Nada programado hoy. También cuenta.</p>}
-        {items.map((it) => (
-          <div class={`task${it.done ? ' done' : ''}`}>
-            <span class={`box${it.done ? ' on' : ''}`}>{it.done && <Icon d={ICONS.check} color="#0E0D0C" size={14} />}</span>
-            <span class="t">{it.text}{it.progress > 0 && it.progress < 1 ? ` · ${Math.round(it.progress * 100)} %` : ''}</span>
-            <span class="chip">{name(it.moduleId)}</span>
+        <div class="row">
+          <h2 id="hoy">{day === 'hoy' ? 'Lo que toca hoy' : 'Lo que tocaba ayer'}</h2>
+          <div class="seg" role="group" aria-label="Día">
+            <button class={day === 'hoy' ? 'on' : ''} aria-pressed={day === 'hoy'} onClick={() => setDay('hoy')}>Hoy</button>
+            <button class={day === 'ayer' ? 'on' : ''} aria-pressed={day === 'ayer'} onClick={() => setDay('ayer')}>Ayer</button>
           </div>
-        ))}
+        </div>
+        {items.length === 0 && <p class="muted">Nada programado {day === 'hoy' ? 'hoy' : 'ayer'}. También cuenta.</p>}
+        {items.map((it) => {
+          const auto = it.kind === 'auto';
+          const count = it.kind === 'count';
+          const label = count ? `${it.value || 0} de ${it.target}${it.unit ? ` ${it.unit}` : ''}` : auto ? 'se cumple sola' : '';
+          return (
+            <button class={`task${it.done ? ' done' : ''}`} disabled={auto} onClick={() => tap(it)}
+              aria-label={`${it.text}${label ? `, ${label}` : ''}, ${it.done ? 'hecha' : 'pendiente'}`}>
+              <span class={`box${it.done ? ' on' : ''}${count && !it.done && it.value ? ' part' : ''}`}>
+                {it.done ? <Icon d={ICONS.check} color="#0E0D0C" size={14} /> : count ? <Icon d={ICONS.plus} color="var(--amber)" size={14} /> : null}
+              </span>
+              <span class="t">{it.text}{label && <span class="sub">{label}</span>}</span>
+              <span class="chip">{name(it.moduleId)}</span>
+            </button>
+          );
+        })}
       </section>
       <div class="grid2">
         {mods.filter((m) => m.Widget).map((m) => {

@@ -5,11 +5,12 @@ import { dayStats } from '../../../js/logic.js';
 import { TOOLS, MEMORY_TOOLS, READ_TOOLS } from '../../../js/ai-agent.js';
 import { registerBuiltins, CORE_TOOLS } from '../modules';
 import { allModules, moduleForTool } from './registry';
-import { fromV1, normalize, makeCtx, setEnabled, emptyState, KEY_V1, KEY_V2, KEY_V1_BACKUP } from './state';
+import { fromV1, toV1, normalize, makeCtx, setEnabled, emptyState, ENABLED_KEY, KEY_V1, KEY_V2, KEY_V1_BACKUP } from './state';
 import { dayCell, level } from './map';
-import { Store, loadOrMigrate } from './store';
+import { Store, loadOrMigrate, v1Saver } from './store';
 import { range, addDays } from './dates';
 import { rutina } from '../modules/rutina';
+import { proyectos } from '../modules/proyectos';
 import type { StateV2 } from './types';
 
 beforeAll(() => registerBuiltins());
@@ -143,16 +144,16 @@ describe('módulos', () => {
 
   test('Hoy junta lo de todos los módulos', () => {
     const ctx = makeCtx(fromV1(fixtureV1()));
-    const items = allModules().flatMap((m) => m.today?.(ctx, TODAY) || []);
+    const items = allModules().flatMap((m) => m.today?.(ctx, TODAY, TODAY) || []);
     expect(items.map((i) => `${i.moduleId}:${i.text}`)).toEqual(['rutina:Commits', 'proyectos:Hito: Migrar a Vite']); // Leer va L-X-V desde dic
-    expect(rutina.today!(ctx, '2026-12-18').find((i) => i.text === 'Commits')?.done).toBe(true);
+    expect(rutina.today!(ctx, '2026-12-18', TODAY).find((i) => i.text === 'Commits')?.done).toBe(true);
   });
 });
 
 describe('almacén', () => {
   test('deshacer vuelve atrás y guarda cada cambio', () => {
     const saved: string[] = [];
-    const store = new Store(fromV1(fixtureV1()), { getItem: () => null, setItem: (_k, v) => { saved.push(v); } });
+    const store = new Store(fromV1(fixtureV1()), (s) => { saved.push(JSON.stringify(s)); });
     const seen: StateV2[] = [];
     store.subscribe((s) => seen.push(s));
     const before = store.state;
@@ -164,5 +165,90 @@ describe('almacén', () => {
     expect(store.canUndo).toBe(false);
     expect(seen).toHaveLength(2);
     expect(saved).toHaveLength(2);
+  });
+});
+
+describe('convivencia con la versión anterior', () => {
+  const strip = (v: any) => ({ ...v, settings: Object.fromEntries(Object.entries(v.settings).filter(([k]) => k !== ENABLED_KEY)) });
+
+  test('v1 → v2 → v1 deja los mismos datos', () => {
+    const v1 = fixtureV1();
+    expect(strip(normalizeV1(toV1(fromV1(v1))))).toEqual(v1);
+  });
+
+  test('los módulos activos sobreviven al viaje por la v1', () => {
+    const s = setEnabled(fromV1(fixtureV1()), 'finanzas', false);
+    const back = fromV1(normalizeV1(JSON.parse(JSON.stringify(toV1(s)))));
+    expect(back.core.enabled).toEqual(['rutina', 'proyectos', 'notas']);
+    expect(back.core.settings).not.toHaveProperty(ENABLED_KEY);
+  });
+
+  test('lo que guarda la nueva, la anterior lo pinta igual', () => {
+    const mem = new Map<string, string>();
+    const save = v1Saver({ getItem: (k) => mem.get(k) ?? null, setItem: (k, v) => { mem.set(k, v); } });
+    let s = fromV1(fixtureV1());
+    s = rutina.tap!(s, 'h1', TODAY, TODAY); // Leer no toca hoy, pero el registro se guarda igual
+    s = rutina.tap!(s, 'h2', '2026-12-18', TODAY);
+    save(s);
+    const v1 = normalizeV1(JSON.parse(mem.get(KEY_V1)!));
+    const ctx = makeCtx(s);
+    for (const k of range('2026-12-01', TODAY)) {
+      const old = dayStats(v1, k, TODAY);
+      expect({ k, pct: dayCell(ctx, k, TODAY).pct.toFixed(6) }).toEqual({ k, pct: old.pct.toFixed(6) });
+    }
+  });
+});
+
+describe('acciones', () => {
+  // Sin nada apuntado ayer ni hoy, para empezar de cero.
+  const s0 = () => {
+    const v1 = fixtureV1();
+    delete v1.logs['2026-12-18'];
+    delete v1.logs[TODAY];
+    return fromV1(v1);
+  };
+  const log = (s: StateV2, day: string, id: string) => (s.modules.rutina as any).logs[day]?.[id];
+
+  test('marcar y desmarcar una tarea de sí o no', () => {
+    let s = rutina.tap!(s0(), 'h1', '2026-12-18', TODAY); // ayer se puede
+    expect(log(s, '2026-12-18', 'h1')).toBe(true);
+    s = rutina.tap!(s, 'h1', '2026-12-18', TODAY);
+    expect(log(s, '2026-12-18', 'h1')).toBeUndefined();
+  });
+
+  test('las de cantidad suman uno y al pasar la meta vuelven a cero', () => {
+    let s = s0();
+    for (let i = 0; i < 8; i++) s = rutina.tap!(s, 'h2', TODAY, TODAY);
+    expect(log(s, TODAY, 'h2')).toBe(8);
+    s = rutina.tap!(s, 'h2', TODAY, TODAY);
+    expect(log(s, TODAY, 'h2')).toBeUndefined();
+  });
+
+  test('ni antes de ayer ni las que se cumplen solas', () => {
+    const s = s0();
+    expect(rutina.tap!(s, 'h1', '2026-12-17', TODAY)).toBe(s);
+    expect(rutina.tap!(s, 'h3', TODAY, TODAY)).toBe(s);
+    expect(rutina.tap!(s, 'nope', TODAY, TODAY)).toBe(s);
+  });
+
+  test('cerrar y reabrir un hito', () => {
+    let s = proyectos.tap!(s0(), 'm1', TODAY, TODAY);
+    expect((s.modules.proyectos as any).milestones.find((m: any) => m.id === 'm1').done).toBe(TODAY);
+    s = proyectos.tap!(s, 'm1', TODAY, TODAY);
+    expect((s.modules.proyectos as any).milestones.find((m: any) => m.id === 'm1').done).toBeNull();
+  });
+
+  test('lo de hoy dice cómo se toca', () => {
+    const items = rutina.today!(makeCtx(s0()), '2026-12-18', TODAY);
+    expect(items.map((i) => [i.text, i.kind])).toEqual([['Leer', 'check'], ['Agua', 'count'], ['Commits', 'auto']]);
+  });
+
+  test('replace carga sin guardar y sin deshacer', () => {
+    const saved: unknown[] = [];
+    const store = new Store(s0(), (s) => saved.push(s));
+    store.update((s) => rutina.tap!(s, 'h2', TODAY, TODAY));
+    store.replace(s0());
+    expect(saved).toHaveLength(1);
+    expect(store.canUndo).toBe(false);
   });
 });

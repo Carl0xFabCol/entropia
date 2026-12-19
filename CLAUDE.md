@@ -6,12 +6,12 @@ ERP personal por módulos, asistido por IA, en español. El usuario escribe en e
 
 - **Nueva** (`app/`, Vite + TypeScript + Preact): se publica en la raíz de GitHub Pages. Aquí va el trabajo nuevo.
 - **Anterior** (`index.html`, `js/`, `css/`, `sw.js` en la raíz del repo, sin compilación): se publica en `/antigua/`. Sigue siendo donde se marcan tareas, se apuntan gastos, se usa la IA y se inicia sesión hasta que la nueva lo haga. Solo arreglos.
-- Comparten origen y por tanto `localStorage`. La nueva lee `entropia:v1` y aún no escribe nada.
+- Comparten origen y por tanto `localStorage`. Mientras convivan, la nueva lee y guarda en `entropia:v1` (con `toV1`, lo inverso de `fromV1`; los módulos activos van en `settings.modulos`) y recarga si la otra versión cambia los datos. Nada se guarda aún en `entropia:v2`.
 
 ## Arquitectura de la nueva
 
 - `app/src/core`: `types.ts` (contrato `ModuleDef`), `registry.ts`, `state.ts` (datos v2, `fromV1`, `normalize`), `store.ts` (`loadOrMigrate`, `Store` con deshacer), `map.ts` (`dayCell` suma las capas de los módulos activos), `dates.ts` (fechas `YYYY-MM-DD` locales).
-- `app/src/modules/<id>`: `index.ts` (definición), `logic.ts` (reglas puras), `Widget.tsx`. Registrar en `modules/index.ts`. Cada herramienta de IA tiene un dueño: un módulo o `CORE_TOOLS`.
+- `app/src/modules/<id>`: `index.ts` (definición, con `today` y `tap` para lo que se toca en Inicio), `logic.ts` (reglas puras), `Widget.tsx`. Registrar en `modules/index.ts`. Cada herramienta de IA tiene un dueño: un módulo o `CORE_TOOLS`.
 - Datos v2: `{ version: 2, core: { enabled, settings, goals, log: { wins, activity } }, modules: { rutina, proyectos, finanzas, notas } }`.
 - `app/src/ui`: pantallas (Inicio, Módulos, pantalla de módulo), barra inferior Inicio | IA | Módulos.
 - Las reglas del mapa deben dar lo mismo que `js/logic.js` (`dayStats`): hay una prueba de paridad en `app/src/core/core.test.ts`.
@@ -30,5 +30,5 @@ ERP personal por módulos, asistido por IA, en español. El usuario escribe en e
 ## Hoja de ruta
 
 - Fase 1 (hecha): base nueva, núcleo, módulos, migración y vista de solo lectura.
-- Fase 2: acciones en la nueva (marcar, apuntar), IA en la barra con tarjetas por módulo, pantallas de cada módulo, paso definitivo a `entropia:v2` (con copia de la v1) y retirar `/antigua/`.
+- Fase 2 (en curso; paso 1 hecho: marcar tareas de hoy y ayer y cerrar hitos con Deshacer, guardando en v1): apuntar gastos y notas, IA en la barra con tarjetas por módulo, pantallas de cada módulo, paso definitivo a `entropia:v2` (con copia de la v1) y retirar `/antigua/`.
 - Fase 3: sincronización por módulo con el servidor. Fase 4: módulos nuevos (Salud, Contactos, Documentos, Compras…), preguntando antes.

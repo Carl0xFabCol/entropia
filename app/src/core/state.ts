@@ -74,15 +74,52 @@ export function fromV1(v1: V1State): StateV2 {
   for (const [k, v] of Object.entries(v1.settings || {})) if (!owned.has(k)) settings[k] = v;
   const modules: Record<string, unknown> = {};
   for (const m of allModules()) modules[m.id] = m.fromV1(v1);
+  // Los módulos activos se guardan en los ajustes de la v1 mientras las dos versiones conviven.
+  const known = new Set(allModules().map((m) => m.id));
+  const saved = Array.isArray(settings[ENABLED_KEY]) ? (settings[ENABLED_KEY] as unknown[]).filter((id): id is string => typeof id === 'string' && known.has(id)) : null;
+  delete settings[ENABLED_KEY];
   return {
     version: 2,
     core: {
-      enabled: emptyCore().enabled,
+      enabled: saved || emptyCore().enabled,
       settings: { onboarded: false, ...settings },
       goals: Array.isArray(v1.goals) ? v1.goals : [],
       log: { wins: cleanWins(v1.wins), activity: cleanActivity(v1.activity) },
     },
     modules,
+  };
+}
+
+/** Clave de los ajustes v1 donde va la lista de módulos activos. */
+export const ENABLED_KEY = 'modulos';
+
+/**
+ * De la versión 2 a la 1: lo inverso de fromV1. Mientras convivan las dos versiones,
+ * la nueva guarda así, en `entropia:v1`, y la anterior ve los mismos datos.
+ */
+export function toV1(state: StateV2): V1State {
+  const m = state.modules as Record<string, any>;
+  const settings: Record<string, unknown> = { ...state.core.settings };
+  for (const def of allModules()) {
+    const part = m[def.id];
+    if (def.id === 'finanzas' && part?.cats && Object.keys(part.cats).length) settings.moneyCats = part.cats;
+    if (def.id === 'rutina') Object.assign(settings, part?.settings || {});
+  }
+  settings[ENABLED_KEY] = state.core.enabled;
+  return {
+    version: 1,
+    goals: state.core.goals,
+    items: m.rutina?.items || [],
+    logs: m.rutina?.logs || {},
+    breaks: m.rutina?.breaks || [],
+    notes: m.notas?.notes || {},
+    projects: m.proyectos?.projects || [],
+    milestones: m.proyectos?.milestones || [],
+    wins: state.core.log.wins,
+    money: m.finanzas?.money || [],
+    assets: m.finanzas?.assets || [],
+    activity: state.core.log.activity,
+    settings,
   };
 }
 
