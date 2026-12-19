@@ -183,3 +183,8 @@ a.btn.primary, :root[data-theme='light'] a.btn.primary { color: #0E0D0C; }
 code { font: 12px ui-monospace, monospace; word-break: break-all; }
 .input.code { letter-spacing: .3em; font-size: 20px; text-align: center; }
 .setting input[type=checkbox]:not(.switch) { width: 20px; height: 20px; accent-color: var(--amber); flex: none; }
+.spark { display: flex; align-items: flex-end; gap: 2px; height: 26px; flex: none; }
+.spark i { width: 3px; border-radius: 1px; background: var(--amber-3); display: block; }
+.cdot { width: 10px; height: 10px; border-radius: 5px; flex: none; background: var(--dim); }
+.cdot.ok { background: #8FD67A; } .cdot.warn { background: var(--amber); }
+a.news { color: var(--text); gap: 4px; }

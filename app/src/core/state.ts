@@ -78,6 +78,10 @@ export function fromV1(v1: V1State): StateV2 {
   const known = new Set(allModules().map((m) => m.id));
   const saved = Array.isArray(settings[ENABLED_KEY]) ? (settings[ENABLED_KEY] as unknown[]).filter((id): id is string => typeof id === 'string' && known.has(id)) : null;
   delete settings[ENABLED_KEY];
+  // Un módulo nuevo que viene activo de serie se enciende una vez, aunque ya hubiera lista guardada.
+  const seen = Array.isArray(settings[SEEN_KEY]) ? (settings[SEEN_KEY] as string[]) : ['rutina', 'proyectos', 'finanzas', 'notas'];
+  delete settings[SEEN_KEY];
+  if (saved) for (const m of allModules()) if (m.defaultOn && !seen.includes(m.id) && !saved.includes(m.id)) saved.push(m.id);
   return {
     version: 2,
     core: {
@@ -92,6 +96,8 @@ export function fromV1(v1: V1State): StateV2 {
 
 /** Clave de los ajustes v1 donde va la lista de módulos activos. */
 export const ENABLED_KEY = 'modulos';
+/** Módulos que la app ya conocía la última vez que guardó (para encender los nuevos una vez). */
+export const SEEN_KEY = 'modulosConocidos';
 
 /**
  * De la versión 2 a la 1: lo inverso de fromV1. Mientras convivan las dos versiones,
@@ -106,6 +112,7 @@ export function toV1(state: StateV2): V1State {
     if (def.id === 'rutina') Object.assign(settings, part?.settings || {});
   }
   settings[ENABLED_KEY] = state.core.enabled;
+  settings[SEEN_KEY] = allModules().map((d) => d.id);
   return {
     version: 1,
     goals: state.core.goals,

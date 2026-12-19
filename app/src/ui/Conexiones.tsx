@@ -146,7 +146,7 @@ export function SessionsSheet({ conn, onClose }: { conn: Connections; onClose: (
   const r = conn.remote;
   const [text, setText] = useState('');
   const [pid, setPid] = useState('');
-  const projects = ((conn as any).store.state.modules.proyectos?.projects || []).filter((p: any) => !p.archived);
+  const projects = ((conn.store.state.modules.proyectos as any)?.projects || []).filter((p: any) => !p.archived);
   const send = async (e: Event) => {
     e.preventDefault();
     if (!text.trim()) return;

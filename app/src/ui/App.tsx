@@ -50,7 +50,7 @@ export function App({ store, ai, conn }: { store: Store; ai: AiStore; conn: Conn
     <div class="shell">
       <main class={`main${route === 'ia' ? ' ia' : ''}`}>
         {route !== 'ia' && <p class="preview">
-          Versión nueva en construcción. Ya tiene casi todo. El Panel sigue en la <a href="./antigua/">versión anterior</a>: las dos comparten tus datos.
+          Esta es la versión nueva y ya hace todo lo de la anterior. La <a href="./antigua/">versión anterior</a> sigue abierta unos días más con los mismos datos.
         </p>}
         {route === 'ia' ? <AiScreen store={store} ai={ai} today={today} onDone={onDone} />
           : modId && getModule(modId) ? <ModuleScreen id={modId} ctx={ctx} store={store} today={today} onDone={onDone} />

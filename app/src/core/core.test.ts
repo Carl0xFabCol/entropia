@@ -5,7 +5,7 @@ import { dayStats } from '../../../js/logic.js';
 import { TOOLS, MEMORY_TOOLS, READ_TOOLS } from '../../../js/ai-agent.js';
 import { registerBuiltins, CORE_TOOLS } from '../modules';
 import { allModules, moduleForTool } from './registry';
-import { fromV1, toV1, normalize, makeCtx, setEnabled, emptyState, ENABLED_KEY, KEY_V1, KEY_V2, KEY_V1_BACKUP } from './state';
+import { fromV1, toV1, normalize, makeCtx, setEnabled, emptyState, ENABLED_KEY, SEEN_KEY, KEY_V1, KEY_V2, KEY_V1_BACKUP } from './state';
 import { dayCell, level } from './map';
 import { Store, loadOrMigrate, v1Saver } from './store';
 import { range, addDays } from './dates';
@@ -79,7 +79,7 @@ describe('migración v1 → v2', () => {
   test('datos vacíos o rotos dan un estado vacío', () => {
     expect(normalize(null)).toEqual(emptyState());
     expect(normalize({ version: 1 })).toEqual(emptyState());
-    expect(fromV1(normalizeV1(null)).core.enabled).toEqual(['rutina', 'proyectos', 'finanzas', 'notas']);
+    expect(fromV1(normalizeV1(null)).core.enabled).toEqual(['rutina', 'proyectos', 'finanzas', 'notas', 'panel']);
   });
 
   test('migrar guarda una copia intacta de la v1 y no la toca', () => {
@@ -169,7 +169,7 @@ describe('almacén', () => {
 });
 
 describe('convivencia con la versión anterior', () => {
-  const strip = (v: any) => ({ ...v, settings: Object.fromEntries(Object.entries(v.settings).filter(([k]) => k !== ENABLED_KEY)) });
+  const strip = (v: any) => ({ ...v, settings: Object.fromEntries(Object.entries(v.settings).filter(([k]) => k !== ENABLED_KEY && k !== SEEN_KEY)) });
 
   test('v1 → v2 → v1 deja los mismos datos', () => {
     const v1 = fixtureV1();
@@ -179,8 +179,17 @@ describe('convivencia con la versión anterior', () => {
   test('los módulos activos sobreviven al viaje por la v1', () => {
     const s = setEnabled(fromV1(fixtureV1()), 'finanzas', false);
     const back = fromV1(normalizeV1(JSON.parse(JSON.stringify(toV1(s)))));
-    expect(back.core.enabled).toEqual(['rutina', 'proyectos', 'notas']);
+    expect(back.core.enabled).toEqual(['rutina', 'proyectos', 'notas', 'panel']);
     expect(back.core.settings).not.toHaveProperty(ENABLED_KEY);
+    expect(back.core.settings).not.toHaveProperty(SEEN_KEY);
+  });
+
+  test('un módulo nuevo se enciende una vez y luego respeta que lo apagues', () => {
+    const v1 = { ...fixtureV1(), settings: { ...fixtureV1().settings, [ENABLED_KEY]: ['rutina', 'notas'] } };
+    const s = fromV1(normalizeV1(v1));
+    expect(s.core.enabled).toEqual(['rutina', 'notas', 'panel']); // la lista vieja no conocía el Panel
+    const off = setEnabled(s, 'panel', false);
+    expect(fromV1(normalizeV1(toV1(off))).core.enabled).toEqual(['rutina', 'notas']);
   });
 
   test('lo que guarda la nueva, la anterior lo pinta igual', () => {
@@ -309,7 +318,7 @@ describe('IA sobre la versión nueva', async () => {
     const store = new Store(s0());
     applyTool(store, { id: 'p2', tool: 'marcar_tarea', args: { id: 'h2', dia: 'ayer', valor: 7 }, status: 'pending' } as any, TODAY); // Agua no toca en sábado
     expect((store.state.modules.rutina as any).logs['2026-12-18'].h2).toBe(7);
-    expect(store.state.core.enabled).toEqual(['rutina', 'proyectos', 'finanzas', 'notas']);
+    expect(store.state.core.enabled).toEqual(['rutina', 'proyectos', 'finanzas', 'notas', 'panel']);
   });
 
   test('un error del agente no cambia nada', () => {
