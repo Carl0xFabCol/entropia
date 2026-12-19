@@ -150,3 +150,23 @@ a.chip { color: var(--text); }
 .mgrid button.cell { border: 0; } .mgrid button.rest, .mgrid button.future, .mgrid button.none { border: 1px solid var(--line-2); }
 .mgrid button.future { border-style: dashed; border-color: var(--dim); }
 .mgrid .today { outline-width: 1.5px; }
+.catedit { display: flex; align-items: center; gap: 8px; }
+.catedit .sw { width: 32px; height: 32px; flex: none; border-radius: 16px; border: 2px solid var(--line-2); }
+.catedit .input { flex: 1; }
+:root[data-theme='light'] {
+  --bg: #F7F4EF; --surface: #FFFFFF; --surface-2: #F0EBE3; --line: #E3DDD3; --line-2: #D3CCC0;
+  --dim: #B5ADA1; --text: #1C1A17; --muted: #6B645B; --zero: #E6E0D7; color-scheme: light;
+}
+:root[data-theme='light'] .seg button.on, :root[data-theme='light'] .chipbtn.on, :root[data-theme='light'] a, :root[data-theme='light'] .amber, :root[data-theme='light'] .btn.on { color: var(--amber-3); }
+:root[data-theme='light'] .btn.danger, :root[data-theme='light'] .error, :root[data-theme='light'] .stale { color: #B23A1C; }
+:root[data-theme='light'] .l4 { box-shadow: none; }
+:root[data-theme='light'] .toast { box-shadow: 0 8px 24px rgba(0,0,0,.12); }
+.setting { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 14px; min-height: 44px; }
+.setting .input.time { width: 130px; flex: none; }
+.switch { appearance: none; width: 44px; height: 26px; border-radius: 13px; background: var(--zero); border: 1px solid var(--line-2); position: relative; cursor: pointer; flex: none; margin: 0; }
+.switch::after { content: ''; position: absolute; top: 2px; left: 2px; width: 20px; height: 20px; border-radius: 10px; background: var(--muted); transition: transform .15s; }
+.switch:checked { background: var(--amber); border-color: var(--amber); } .switch:checked::after { transform: translateX(18px); background: #0E0D0C; }
+.filebtn { display: flex; align-items: center; justify-content: center; position: relative; cursor: pointer; }
+a.btn { color: var(--text); display: inline-flex; align-items: center; justify-content: center; }
+a.btn.primary, :root[data-theme='light'] a.btn.primary { color: #0E0D0C; }
+:root[data-theme='light'] a.btn { color: var(--text); }

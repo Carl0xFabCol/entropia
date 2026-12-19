@@ -7,6 +7,7 @@ import { Dock } from './Dock';
 import { Inicio, Modulos, ModuleScreen } from './screens';
 import { AiScreen } from './Ai';
 import { Mapa } from './Mapa';
+import { Ajustes } from './Ajustes';
 import type { AiStore } from '../ai/bridge';
 
 const routeOf = () => location.hash.replace(/^#\/?/, '');
@@ -28,6 +29,11 @@ export function App({ store, ai }: { store: Store; ai: AiStore }) {
     timer.current = window.setTimeout(() => setToast(null), 5000);
   };
   const undo = () => { store.undo(); setToast(null); };
+  const theme = (state.core.settings as any).theme === 'light' ? 'light' : 'dark';
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    document.querySelector('meta[name=theme-color]')?.setAttribute('content', theme === 'light' ? '#F7F4EF' : '#0E0D0C');
+  }, [theme]);
   const ctx = makeCtx(state);
   const today = todayKey();
   const modId = route.startsWith('m/') ? route.slice(2) : null;
@@ -36,10 +42,11 @@ export function App({ store, ai }: { store: Store; ai: AiStore }) {
     <div class="shell">
       <main class={`main${route === 'ia' ? ' ia' : ''}`}>
         {route !== 'ia' && <p class="preview">
-          Versión nueva en construcción. Ya tiene tareas, proyectos, finanzas, notas, el mapa y la IA. Los ajustes, la copia de seguridad, la cuenta y GitHub siguen en la <a href="./antigua/">versión anterior</a>: las dos comparten tus datos.
+          Versión nueva en construcción. Ya tiene casi todo. La cuenta, GitHub, el servidor de agentes y el Panel siguen en la <a href="./antigua/">versión anterior</a>: las dos comparten tus datos.
         </p>}
         {route === 'ia' ? <AiScreen store={store} ai={ai} today={today} onDone={onDone} />
           : modId && getModule(modId) ? <ModuleScreen id={modId} ctx={ctx} store={store} today={today} onDone={onDone} />
+          : route === 'ajustes' ? <Ajustes store={store} ai={ai} today={today} onDone={onDone} />
           : route === 'mapa' ? <Mapa ctx={ctx} today={today} store={store} onDone={onDone} />
           : route === 'modulos' ? <Modulos ctx={ctx} store={store} />
           : <Inicio ctx={ctx} today={today} store={store} onDone={onDone} />}

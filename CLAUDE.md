@@ -5,7 +5,7 @@ ERP personal por módulos, asistido por IA, en español. El usuario escribe en e
 ## Dos versiones en el mismo repo
 
 - **Nueva** (`app/`, Vite + TypeScript + Preact): se publica en la raíz de GitHub Pages. Aquí va el trabajo nuevo.
-- **Anterior** (`index.html`, `js/`, `css/`, `sw.js` en la raíz del repo, sin compilación): se publica en `/antigua/`. Sigue siendo donde están los ajustes, la copia de seguridad, el patrimonio, GitHub y el inicio de sesión hasta que la nueva los tenga. Solo arreglos.
+- **Anterior** (`index.html`, `js/`, `css/`, `sw.js` en la raíz del repo, sin compilación): se publica en `/antigua/`. Sigue siendo donde están la cuenta (inicio de sesión), GitHub, el servidor de agentes, el puente MCP y el Panel hasta que la nueva los tenga. Solo arreglos.
 - Comparten origen y por tanto `localStorage`. Mientras convivan, la nueva lee y guarda en `entropia:v1` (con `toV1`, lo inverso de `fromV1`; los módulos activos van en `settings.modulos`) y recarga si la otra versión cambia los datos. Nada se guarda aún en `entropia:v2`.
 
 ## Arquitectura de la nueva
@@ -32,5 +32,5 @@ ERP personal por módulos, asistido por IA, en español. El usuario escribe en e
 ## Hoja de ruta
 
 - Fase 1 (hecha): base nueva, núcleo, módulos, migración y vista de solo lectura.
-- Fase 2 (en curso; hecho: marcar tareas de hoy y ayer, cerrar hitos, apuntar/editar/borrar movimientos en la pantalla de Finanzas y la nota del día, IA en `#/ia`, pantallas de Rutina (tareas, pausas, vacaciones), Proyectos (proyectos, hitos, logros, objetivos) y Notas (semana, Obsidian), y el mapa del año, todo con Deshacer y guardando en v1): ajustes, copia, cuenta, GitHub y panel, paso definitivo a `entropia:v2` (con copia de la v1) y retirar `/antigua/`.
+- Fase 2 (en curso; hecho: marcar tareas de hoy y ayer, cerrar hitos, apuntar/editar/borrar movimientos en la pantalla de Finanzas y la nota del día, IA en `#/ia`, pantallas de Rutina (tareas, pausas, vacaciones), Proyectos (proyectos, hitos, logros, objetivos) y Notas (semana, Obsidian), el mapa del año, Ajustes en `#/ajustes` (tema, avisos, copia, CSV, borrar) y patrimonio y categorías, todo con Deshacer y guardando en v1): cuenta, GitHub, servidor de agentes, puente MCP y panel, paso definitivo a `entropia:v2` (con copia de la v1) y retirar `/antigua/`.
 - Fase 3: sincronización por módulo con el servidor. Fase 4: módulos nuevos (Salud, Contactos, Documentos, Compras…), preguntando antes.

@@ -35,6 +35,17 @@ export function Inicio({ ctx, today, store, onDone }: { ctx: Ctx; today: string;
         <div class="eyebrow">{shortLongDate(today)}</div>
         <h1>{greeting()}</h1>
       </div>
+      {!(ctx.get<any>('rutina')?.items?.length) && !(ctx.get<any>('proyectos')?.projects?.length) && (
+        <section class="card hi stack">
+          <h2>Empieza aquí</h2>
+          <p class="muted" style="margin:0;font-size:13px">Entropía pinta cada día según lo que cumples. Crea una tarea que se repita, pídeselo a la IA o trae tus datos de otro dispositivo.</p>
+          <div class="quick">
+            <a class="btn primary" style="display:inline-flex;align-items:center" href="#/m/rutina">Crear una tarea</a>
+            <a class="btn" style="display:inline-flex;align-items:center" href="#/ia">Pedírselo a la IA</a>
+            <a class="btn" style="display:inline-flex;align-items:center" href="#/ajustes">Restaurar una copia</a>
+          </div>
+        </section>
+      )}
       <a href="#/mapa" class="card mapcard" aria-label="Abrir el mapa del año">
         <div class="row">
           <h2>Últimas 18 semanas</h2>
@@ -104,7 +115,7 @@ export function Modulos({ ctx, store }: { ctx: Ctx; store: Store }) {
   return (
     <>
       <div>
-        <h1>Módulos</h1>
+        <div class="row" style="align-items:center"><h1>Módulos</h1><a href="#/ajustes" class="back" style="margin:0 -10px 0 0" aria-label="Ajustes"><Icon d={ICONS.gear} color="var(--text)" /></a></div>
         <p class="muted" style="font-size:13px;margin:4px 0 0">Activa solo lo que usas. Cada módulo aparece en Inicio, en la IA y en el mapa.</p>
       </div>
       <div class="eyebrow">Activos</div>
