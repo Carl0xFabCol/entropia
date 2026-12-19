@@ -286,3 +286,38 @@ describe('Finanzas y Notas', async () => {
     expect(n.notes).toEqual({});
   });
 });
+
+describe('IA sobre la versión nueva', async () => {
+  const { applyTool, undoTool } = await import('../ai/bridge');
+  const s0 = () => { const v1 = fixtureV1(); delete v1.logs[TODAY]; return fromV1(v1); };
+
+  test('una herramienta se aplica sobre la v2 y se deshace sin pisar lo demás', () => {
+    const store = new Store(s0());
+    const p: any = { id: 'p1', tool: 'registrar_logro', args: { texto: 'Publicada la fase 2', dia: 'hoy' }, status: 'pending' };
+    const r = applyTool(store, p, TODAY);
+    expect(r.ok).toBe(true);
+    expect(store.state.core.log.wins.some((w) => w.text === 'Publicada la fase 2')).toBe(true);
+    // Algo que pasa después no se pierde al deshacer.
+    store.update((s) => rutina.tap!(s, 'h2', TODAY, TODAY));
+    undoTool(store, p);
+    expect(store.state.core.log.wins.some((w) => w.text === 'Publicada la fase 2')).toBe(false);
+    expect((store.state.modules.rutina as any).logs[TODAY]?.h2).toBe(1);
+    expect(p.status).toBe('undone');
+  });
+
+  test('marcar una tarea con la IA da lo mismo que tocarla', () => {
+    const store = new Store(s0());
+    applyTool(store, { id: 'p2', tool: 'marcar_tarea', args: { id: 'h2', dia: 'ayer', valor: 7 }, status: 'pending' } as any, TODAY); // Agua no toca en sábado
+    expect((store.state.modules.rutina as any).logs['2026-12-18'].h2).toBe(7);
+    expect(store.state.core.enabled).toEqual(['rutina', 'proyectos', 'finanzas', 'notas']);
+  });
+
+  test('un error del agente no cambia nada', () => {
+    const store = new Store(s0());
+    const before = store.state;
+    const p: any = { id: 'p3', tool: 'marcar_tarea', args: { id: 'no-existe', dia: 'hoy', valor: 1 }, status: 'pending' };
+    expect(applyTool(store, p, TODAY).ok).toBe(false);
+    expect(store.state).toBe(before);
+    expect(p.status).toBe('failed');
+  });
+});

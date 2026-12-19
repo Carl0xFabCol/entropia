@@ -5,10 +5,12 @@ import { getModule } from '../core/registry';
 import type { Store } from '../core/store';
 import { Dock } from './Dock';
 import { Inicio, Modulos, ModuleScreen } from './screens';
+import { AiScreen } from './Ai';
+import type { AiStore } from '../ai/bridge';
 
 const routeOf = () => location.hash.replace(/^#\/?/, '');
 
-export function App({ store, migrated }: { store: Store; migrated: boolean }) {
+export function App({ store, ai }: { store: Store; ai: AiStore }) {
   const [state, setState] = useState(store.state);
   const [route, setRoute] = useState(routeOf());
   useEffect(() => store.subscribe(setState), [store]);
@@ -31,11 +33,12 @@ export function App({ store, migrated }: { store: Store; migrated: boolean }) {
   const hint = modId === 'finanzas' ? 'Apunta o pregunta…' : 'Pide o apunta algo…';
   return (
     <div class="shell">
-      <main class="main">
-        <p class="preview">
-          Versión nueva en construcción. Aquí ya marcas tareas, apuntas gastos y escribes la nota del día. Para la IA y lo demás, abre la <a href="./antigua/">versión anterior</a>: las dos comparten tus datos.
-        </p>
-        {modId && getModule(modId) ? <ModuleScreen id={modId} ctx={ctx} store={store} today={today} onDone={onDone} />
+      <main class={`main${route === 'ia' ? ' ia' : ''}`}>
+        {route !== 'ia' && <p class="preview">
+          Versión nueva en construcción. Aquí ya marcas tareas, apuntas gastos, escribes la nota del día y hablas con la IA. Para lo demás, abre la <a href="./antigua/">versión anterior</a>: las dos comparten tus datos.
+        </p>}
+        {route === 'ia' ? <AiScreen store={store} ai={ai} today={today} onDone={onDone} />
+          : modId && getModule(modId) ? <ModuleScreen id={modId} ctx={ctx} store={store} today={today} onDone={onDone} />
           : route === 'modulos' ? <Modulos ctx={ctx} store={store} />
           : <Inicio ctx={ctx} today={today} store={store} onDone={onDone} />}
       </main>
@@ -45,7 +48,7 @@ export function App({ store, migrated }: { store: Store; migrated: boolean }) {
           {store.canUndo && <button onClick={undo}>Deshacer</button>}
         </div>
       )}
-      <Dock route={route} hint={hint} />
+      {route !== 'ia' && <Dock route={route} hint={hint} />}
     </div>
   );
 }
