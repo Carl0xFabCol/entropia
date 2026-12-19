@@ -48,7 +48,25 @@ El service worker solo funciona en `localhost` o con `https`.
 
 La PWA necesita estar publicada en una URL `https`. Cualquier hosting estático sirve (GitHub Pages, Netlify, Cloudflare Pages): basta con publicar la carpeta tal cual. Después, en Android, Chrome ofrece «Instalar app»; en iPhone, Safari → Compartir → «Añadir a pantalla de inicio».
 
-## Estructura
+## Versión nueva: ERP personal por módulos (en construcción)
+
+Entropía pasa a ser un ERP personal asistido por IA y dividido en módulos. La versión nueva vive en `app/` (Vite + TypeScript + Preact) y se publica en la raíz (`https://carl0xfabcol.github.io/entropia/`). La versión anterior (`index.html`, `js/`, `css/` en la raíz del repo) se publica tal cual en `/antigua/` y comparte los datos con la nueva, porque están en el mismo origen.
+
+- **Núcleo** (`app/src/core`): registro de módulos, datos v2 (`entropia:v2`: núcleo + una parte por módulo), migración desde la v1 con copia intacta previa (`entropia:v1-antes-de-v2`), almacén con deshacer y el mapa como suma de capas.
+- **Módulos** (`app/src/modules`): Rutina, Proyectos, Finanzas y Notas. Cada uno declara sus datos, cómo migran, su capa del mapa, lo que toca hoy, sus herramientas de IA y su widget. Añadir uno es registrarlo en `modules/index.ts`.
+- **Estado**: la versión nueva aún solo lee los datos de la anterior (`entropia:v1`) y no escribe nada. Marcar tareas, apuntar gastos, la IA y el inicio de sesión se hacen en `/antigua/` hasta la fase 2. Las pruebas comparan el mapa de la v2 con el de la v1 día a día.
+- En la raíz, `sw.js` es un service worker que se da de baja solo: limpia la caché de la versión anterior en quien la tuviera instalada. La versión nueva aún no funciona sin conexión.
+
+```bash
+npm install
+npm run dev        # versión nueva en http://localhost:5174
+npm start          # versión anterior en http://localhost:5173
+npm test           # pruebas de la v1 y de la v2
+npm run typecheck  # tipos de la v2
+npm run build      # genera dist/ (lo que se publica en la raíz)
+```
+
+## Estructura de la versión anterior
 
 ```
 index.html              página única
