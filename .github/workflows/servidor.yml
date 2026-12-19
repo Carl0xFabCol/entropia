@@ -26,7 +26,10 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      - run: npm ci
       - run: npm test
+        env:
+          TZ: Europe/Madrid
       - name: Comprobar secretos
         id: check
         env:

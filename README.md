@@ -48,6 +48,22 @@ El service worker solo funciona en `localhost` o con `https`.
 
 La PWA necesita estar publicada en una URL `https`. Cualquier hosting estático sirve (GitHub Pages, Netlify, Cloudflare Pages): basta con publicar la carpeta tal cual. Después, en Android, Chrome ofrece «Instalar app»; en iPhone, Safari → Compartir → «Añadir a pantalla de inicio».
 
+## Versión nueva: ERP personal por módulos (en construcción)
+
+Entropía pasa a ser un ERP personal asistido por IA y dividido en módulos. La versión nueva vive en `app/` (Vite + TypeScript + Preact) y se publica en `/nueva/` junto a la actual, que sigue en la raíz sin cambios.
+
+- **Núcleo** (`app/src/core`): registro de módulos, datos v2 (`entropia:v2`: núcleo + una parte por módulo), migración desde la v1 con copia intacta previa (`entropia:v1-antes-de-v2`), almacén con deshacer y el mapa como suma de capas.
+- **Módulos** (`app/src/modules`): Rutina, Proyectos, Finanzas y Notas. Cada uno declara sus datos, cómo migran, su capa del mapa, lo que toca hoy, sus herramientas de IA y su widget. Añadir uno es registrarlo en `modules/index.ts`.
+- Fase 1 (esta): la vista previa solo lee tus datos de la app actual y no escribe nada. Las pruebas comparan el mapa de la v2 con el de la v1 día a día.
+
+```bash
+npm install
+npm run dev        # versión nueva en http://localhost:5174
+npm test           # pruebas de la v1 y de la v2
+npm run typecheck  # tipos de la v2
+npm run build      # genera dist/ (lo que se publica en /nueva/)
+```
+
 ## Estructura
 
 ```

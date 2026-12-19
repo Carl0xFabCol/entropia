@@ -22,9 +22,11 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      - run: npm ci
       - run: npm test
         env:
           TZ: Europe/Madrid
+      - run: npm run typecheck
 
   deploy:
     needs: test
@@ -34,10 +36,17 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      # Versión nueva (Vite + TypeScript + Preact), publicada en /nueva/ junto a la actual
+      - run: npm run build
       - name: Preparar la carpeta publicada
         run: |
           mkdir _site
           cp -r index.html manifest.webmanifest sw.js css js fonts icons _site/
+          cp -r dist _site/nueva
           # Cada despliegue renueva la caché del service worker
           sed -i "s/const VERSION = 'entropia-v1'/const VERSION = 'entropia-${GITHUB_SHA::7}'/" _site/sw.js
       - name: Servidor de cuentas (variable ENTROPIA_SERVER_URL del repositorio)
