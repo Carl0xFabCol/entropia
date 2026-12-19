@@ -5,7 +5,7 @@ ERP personal por módulos, asistido por IA, en español. El usuario escribe en e
 ## Dos versiones en el mismo repo
 
 - **Nueva** (`app/`, Vite + TypeScript + Preact): se publica en la raíz de GitHub Pages. Aquí va el trabajo nuevo.
-- **Anterior** (`index.html`, `js/`, `css/`, `sw.js` en la raíz del repo, sin compilación): se publica en `/antigua/`. Sigue siendo donde se editan tareas, proyectos y patrimonio y se inicia sesión hasta que la nueva lo haga. Solo arreglos.
+- **Anterior** (`index.html`, `js/`, `css/`, `sw.js` en la raíz del repo, sin compilación): se publica en `/antigua/`. Sigue siendo donde están los ajustes, la copia de seguridad, el patrimonio, GitHub y el inicio de sesión hasta que la nueva los tenga. Solo arreglos.
 - Comparten origen y por tanto `localStorage`. Mientras convivan, la nueva lee y guarda en `entropia:v1` (con `toV1`, lo inverso de `fromV1`; los módulos activos van en `settings.modulos`) y recarga si la otra versión cambia los datos. Nada se guarda aún en `entropia:v2`.
 
 ## Arquitectura de la nueva
@@ -13,8 +13,9 @@ ERP personal por módulos, asistido por IA, en español. El usuario escribe en e
 - `app/src/core`: `types.ts` (contrato `ModuleDef`), `registry.ts`, `state.ts` (datos v2, `fromV1`, `normalize`), `store.ts` (`loadOrMigrate`, `Store` con deshacer), `map.ts` (`dayCell` suma las capas de los módulos activos), `dates.ts` (fechas `YYYY-MM-DD` locales).
 - `app/src/modules/<id>`: `index.ts` (definición, con `today` y `tap` para lo que se toca en Inicio), `logic.ts` (reglas puras), `Widget.tsx`, `Screen.tsx` (recibe `ScreenProps`: ctx, today, store, onDone). Hojas con `ui/Sheet.tsx` (`<dialog>`). Registrar en `modules/index.ts`. Cada herramienta de IA tiene un dueño: un módulo o `CORE_TOOLS`.
 - Datos v2: `{ version: 2, core: { enabled, settings, goals, log: { wins, activity } }, modules: { rutina, proyectos, finanzas, notas } }`.
+- `app/src/core/legacy.ts`: `viaV1(store, fn)` aplica una regla de `js/store.js` (crear tareas, proyectos, hitos, logros, objetivos, pausas, vacaciones…) sobre `toV1(estado)` y vuelve a v2, con Deshacer. Así las dos versiones siguen exactamente las mismas reglas.
 - `app/src/ai/bridge.ts`: la IA de la nueva reutiliza `js/ai-*.js` (agente, proveedores, claves, sesiones, voz) sobre `toV1(state)`; `applyTool`/`undoTool` pasan por el `Store` y guardan el parche para deshacer. Datos de la IA en `entropia:ia`, compartidos con la anterior.
-- `app/src/ui`: pantallas (Inicio, Módulos, pantalla de módulo), barra inferior Inicio | IA | Módulos.
+- `app/src/ui`: pantallas (Inicio, Módulos, pantalla de módulo, `#/mapa` con el año y el detalle del día), barra inferior Inicio | IA | Módulos.
 - Las reglas del mapa deben dar lo mismo que `js/logic.js` (`dayStats`): hay una prueba de paridad en `app/src/core/core.test.ts`.
 
 ## Comandos
@@ -31,5 +32,5 @@ ERP personal por módulos, asistido por IA, en español. El usuario escribe en e
 ## Hoja de ruta
 
 - Fase 1 (hecha): base nueva, núcleo, módulos, migración y vista de solo lectura.
-- Fase 2 (en curso; hecho: marcar tareas de hoy y ayer, cerrar hitos, apuntar/editar/borrar movimientos en la pantalla de Finanzas y la nota del día, IA en `#/ia` con tarjetas por módulo, claves, modelos, voz, historial y memoria, todo con Deshacer y guardando en v1): pantallas de cada módulo, paso definitivo a `entropia:v2` (con copia de la v1) y retirar `/antigua/`.
+- Fase 2 (en curso; hecho: marcar tareas de hoy y ayer, cerrar hitos, apuntar/editar/borrar movimientos en la pantalla de Finanzas y la nota del día, IA en `#/ia`, pantallas de Rutina (tareas, pausas, vacaciones), Proyectos (proyectos, hitos, logros, objetivos) y Notas (semana, Obsidian), y el mapa del año, todo con Deshacer y guardando en v1): ajustes, copia, cuenta, GitHub y panel, paso definitivo a `entropia:v2` (con copia de la v1) y retirar `/antigua/`.
 - Fase 3: sincronización por módulo con el servidor. Fase 4: módulos nuevos (Salud, Contactos, Documentos, Compras…), preguntando antes.

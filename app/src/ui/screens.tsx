@@ -35,13 +35,13 @@ export function Inicio({ ctx, today, store, onDone }: { ctx: Ctx; today: string;
         <div class="eyebrow">{shortLongDate(today)}</div>
         <h1>{greeting()}</h1>
       </div>
-      <div class="card">
+      <a href="#/mapa" class="card mapcard" aria-label="Abrir el mapa del año">
         <div class="row">
           <h2>Últimas 18 semanas</h2>
           <span class="muted">{cell.scheduled ? `Hoy ${cell.complete} de ${cell.scheduled} · ${Math.round(cell.pct * 100)} %` : 'Hoy descansas'}</span>
         </div>
         <MiniMap ctx={ctx} today={today} />
-      </div>
+      </a>
       <section class="tasks" aria-labelledby="hoy">
         <div class="row">
           <h2 id="hoy">{day === 'hoy' ? 'Lo que toca hoy' : 'Lo que tocaba ayer'}</h2>

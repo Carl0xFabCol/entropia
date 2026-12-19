@@ -122,3 +122,31 @@ button.mic.rec { background: #FF9A73; }
 .mov.sel { color: var(--amber); }
 .linkish { background: none; border: 0; padding: 0; text-align: left; color: inherit; font: inherit; }
 .aihead.plain { border: 0; } .aihead.plain h1 { margin: 0; }
+.daypick { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 6px; }
+.daypick button { min-height: 44px; border-radius: 12px; border: 1px solid var(--line-2); background: transparent; color: var(--muted); font-weight: 600; }
+.daypick button.on { background: var(--amber); border-color: var(--amber); color: #0E0D0C; }
+details > summary { cursor: pointer; list-style: none; min-height: 32px; display: flex; align-items: center; }
+details > summary::-webkit-details-marker { display: none; }
+details > summary::after { content: '▾'; margin-left: 6px; }
+details[open] > summary::after { content: '▴'; }
+details.stack:not([open]) { gap: 0; }
+.pname { background: none; border: 0; padding: 4px 0; text-align: left; font: 600 17px/1.3 var(--display); display: inline-flex; align-items: center; gap: 8px; min-width: 0; }
+.dot { width: 10px; height: 10px; border-radius: 5px; display: inline-block; flex: none; margin-right: 8px; vertical-align: middle; }
+.pname .dot { margin: 0; }
+.stale { color: #FF9A73; }
+.ms { display: flex; align-items: center; gap: 10px; min-height: 44px; }
+.ms .box { background: transparent; padding: 0; } .ms .box.on { background: var(--amber); }
+.ms .t { flex: 1; min-width: 0; text-align: left; background: none; border: 0; padding: 8px 0; font-size: 14px; }
+.ms.done .t { color: var(--muted); text-decoration: line-through; }
+.input.area { padding: 10px 12px; min-height: 64px; resize: vertical; font-family: ui-monospace, monospace; font-size: 13px; }
+a.chip { color: var(--text); }
+.dayrow { display: flex; flex-direction: column; gap: 6px; padding: 8px 0; border-bottom: 1px solid var(--line); }
+.ul { margin: 6px 0 0; padding-left: 18px; font-size: 13px; color: var(--muted); }
+.mapcard { display: block; color: var(--text); }
+.year { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px 10px; }
+.mon { display: flex; flex-direction: column; gap: 4px; }
+.mgrid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 2px; }
+.mgrid .cell { width: 100%; height: auto; aspect-ratio: 1; padding: 0; border-radius: 2px; }
+.mgrid button.cell { border: 0; } .mgrid button.rest, .mgrid button.future, .mgrid button.none { border: 1px solid var(--line-2); }
+.mgrid button.future { border-style: dashed; border-color: var(--dim); }
+.mgrid .today { outline-width: 1.5px; }
