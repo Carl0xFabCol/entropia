@@ -33,7 +33,14 @@ export function loadOrMigrate(storage: Storage, normalizeV1: (raw: unknown) => V
   return { state, migrated: true };
 }
 
-/** Guardado mientras convivan las dos versiones: en `entropia:v1`, el formato de la anterior. */
+/** Guardado de la app: en `entropia:v2`. */
+export function v2Saver(storage: Storage): (s: StateV2) => void {
+  return (s) => {
+    try { storage.setItem(KEY_V2, JSON.stringify(s)); } catch { /* sigue en memoria */ }
+  };
+}
+
+/** Guardado en el formato de la versión anterior (`entropia:v1`). Se usó mientras convivieron. */
 export function v1Saver(storage: Storage): (s: StateV2) => void {
   return (s) => {
     try { storage.setItem(KEY_V1, JSON.stringify(toV1(s))); } catch { /* sigue en memoria */ }

@@ -18,7 +18,8 @@
     { "src": "icons/icon.svg", "sizes": "any", "type": "image/svg+xml" }
   ],
   "shortcuts": [
-    { "name": "Módulos", "url": "./#/modulos" },
-    { "name": "Versión anterior", "url": "./antigua/" }
+    { "name": "IA", "url": "./#/ia" },
+    { "name": "Mapa", "url": "./#/mapa" },
+    { "name": "Módulos", "url": "./#/modulos" }
   ]
 }

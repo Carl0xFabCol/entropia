@@ -40,7 +40,7 @@ jobs:
         with:
           node-version: 22
       - run: npm ci
-      # Antes de compilar: la versión nueva y la anterior leen el servidor de js/config.js
+      # Antes de compilar: la app lee el servidor de cuentas de js/config.js
       - name: Servidor de cuentas (variable ENTROPIA_SERVER_URL del repositorio)
         env:
           SERVER: ${{ vars.ENTROPIA_SERVER_URL }}
@@ -50,15 +50,9 @@ jobs:
           SERVER="${SERVER%/}"
           sed -i "s#export const SERVER_URL = '';#export const SERVER_URL = '$SERVER';#" js/config.js
           grep -q "$SERVER" js/config.js
-      # Versión nueva (Vite + TypeScript + Preact) en la raíz; la anterior, tal cual, en /antigua/
+      # La app (Vite + TypeScript + Preact). En /antigua/ solo queda un aviso que retira la versión anterior.
       - run: npm run build
-      - name: Preparar la carpeta publicada
-        run: |
-          cp -r dist _site
-          mkdir _site/antigua
-          cp -r index.html manifest.webmanifest sw.js css js fonts icons _site/antigua/
-          # Cada despliegue renueva la caché del service worker de la versión anterior
-          sed -i "s/const VERSION = 'entropia-v1'/const VERSION = 'entropia-${GITHUB_SHA::7}'/" _site/antigua/sw.js
+      - run: cp -r dist _site
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v4
         with:

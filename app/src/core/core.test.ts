@@ -7,7 +7,7 @@ import { registerBuiltins, CORE_TOOLS } from '../modules';
 import { allModules, moduleForTool } from './registry';
 import { fromV1, toV1, normalize, makeCtx, setEnabled, emptyState, ENABLED_KEY, SEEN_KEY, KEY_V1, KEY_V2, KEY_V1_BACKUP } from './state';
 import { dayCell, level } from './map';
-import { Store, loadOrMigrate, v1Saver } from './store';
+import { Store, loadOrMigrate, v1Saver, v2Saver } from './store';
 import { range, addDays } from './dates';
 import { rutina } from '../modules/rutina';
 import { proyectos } from '../modules/proyectos';
@@ -190,6 +190,22 @@ describe('convivencia con la versión anterior', () => {
     expect(s.core.enabled).toEqual(['rutina', 'notas', 'panel']); // la lista vieja no conocía el Panel
     const off = setEnabled(s, 'panel', false);
     expect(fromV1(normalizeV1(toV1(off))).core.enabled).toEqual(['rutina', 'notas']);
+  });
+
+  test('paso a v2: se migra una vez, se guarda en v2 y la v1 queda intacta con copia', () => {
+    const mem = new Map<string, string>();
+    const storage = { getItem: (k: string) => mem.get(k) ?? null, setItem: (k: string, v: string) => { mem.set(k, v); } };
+    const raw = JSON.stringify(fixtureV1());
+    mem.set(KEY_V1, raw);
+    const first = loadOrMigrate(storage, normalizeV1, true);
+    expect(first.migrated).toBe(true);
+    expect(mem.get(KEY_V1_BACKUP)).toBe(raw);
+    const store = new Store(first.state, v2Saver(storage));
+    store.update((st) => rutina.tap!(st, 'h1', '2026-12-18', TODAY));
+    expect(mem.get(KEY_V1)).toBe(raw); // la v1 no se toca
+    const again = loadOrMigrate(storage, normalizeV1, true);
+    expect(again.migrated).toBe(false);
+    expect(again.state).toEqual(store.state);
   });
 
   test('lo que guarda la nueva, la anterior lo pinta igual', () => {
