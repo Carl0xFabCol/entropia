@@ -34,5 +34,6 @@ export const finanzas: ModuleDef<FinanzasState> = {
   },
   Widget: FinanzasWidget,
   Screen: FinanzasScreen,
-  tools: ['apuntar_movimiento', 'actualizar_patrimonio', 'leer_finanzas'],
+  tools: ['apuntar_movimiento', 'actualizar_patrimonio', 'leer_finanzas', 'buscar_movimientos', 'editar_movimiento',
+    'eliminar_movimiento', 'recategorizar_movimientos', 'editar_categoria', 'eliminar_patrimonio'],
 };

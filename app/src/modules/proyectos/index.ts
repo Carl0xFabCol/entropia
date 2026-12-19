@@ -50,5 +50,5 @@ export const proyectos: ModuleDef<ProyectosState> = {
   },
   Widget: ProyectosWidget,
   Screen: ProyectosScreen,
-  tools: ['crear_proyecto', 'crear_hito', 'cerrar_hito'],
+  tools: ['crear_proyecto', 'crear_hito', 'cerrar_hito', 'editar_proyecto', 'editar_hito', 'eliminar_hito'],
 };

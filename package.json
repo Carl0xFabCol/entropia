@@ -1,6 +1,6 @@
 {
   "name": "entropia",
-  "version": "0.20.0",
+  "version": "0.21.0",
   "private": true,
   "description": "Entropía: ERP personal por módulos, asistido por IA, con tus días como casillas de color.",
   "type": "module",
