@@ -6,6 +6,7 @@ import type { Store } from '../core/store';
 import { Dock } from './Dock';
 import { Inicio, Modulos, ModuleScreen } from './screens';
 import { AiScreen } from './Ai';
+import { Mapa } from './Mapa';
 import type { AiStore } from '../ai/bridge';
 
 const routeOf = () => location.hash.replace(/^#\/?/, '');
@@ -35,10 +36,11 @@ export function App({ store, ai }: { store: Store; ai: AiStore }) {
     <div class="shell">
       <main class={`main${route === 'ia' ? ' ia' : ''}`}>
         {route !== 'ia' && <p class="preview">
-          Versión nueva en construcción. Aquí ya marcas tareas, apuntas gastos, escribes la nota del día y hablas con la IA. Para lo demás, abre la <a href="./antigua/">versión anterior</a>: las dos comparten tus datos.
+          Versión nueva en construcción. Ya tiene tareas, proyectos, finanzas, notas, el mapa y la IA. Los ajustes, la copia de seguridad, la cuenta y GitHub siguen en la <a href="./antigua/">versión anterior</a>: las dos comparten tus datos.
         </p>}
         {route === 'ia' ? <AiScreen store={store} ai={ai} today={today} onDone={onDone} />
           : modId && getModule(modId) ? <ModuleScreen id={modId} ctx={ctx} store={store} today={today} onDone={onDone} />
+          : route === 'mapa' ? <Mapa ctx={ctx} today={today} store={store} onDone={onDone} />
           : route === 'modulos' ? <Modulos ctx={ctx} store={store} />
           : <Inicio ctx={ctx} today={today} store={store} onDone={onDone} />}
       </main>

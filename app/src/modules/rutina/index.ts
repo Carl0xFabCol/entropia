@@ -1,5 +1,6 @@
 import type { ModuleDef } from '../../core/types';
 import { RutinaWidget } from './Widget';
+import { RutinaScreen } from './Screen';
 import { AUTO_SOURCES, canEdit, dayTotals, progress, setLog, type RutinaState, type Item } from './logic';
 import { updateModule } from '../../core/state';
 
@@ -56,6 +57,7 @@ export const rutina: ModuleDef<RutinaState> = {
     return updateModule<RutinaState>(state, 'rutina', (r) => setLog(r, day, id, next));
   },
   Widget: RutinaWidget,
+  Screen: RutinaScreen,
   tools: ['crear_habito', 'crear_evento', 'editar_tarea', 'pausar_habito', 'reanudar_habito', 'eliminar_tarea',
     'programar_vacaciones', 'terminar_vacaciones', 'marcar_tarea', 'leer_dias', 'leer_progreso', 'leer_tarea'],
 };

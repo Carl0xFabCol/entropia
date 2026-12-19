@@ -1,5 +1,6 @@
 import type { ModuleDef } from '../../core/types';
 import { ProyectosWidget } from './Widget';
+import { ProyectosScreen } from './Screen';
 import type { Milestone, Project, ProyectosState } from './logic';
 import { updateModule } from '../../core/state';
 
@@ -48,5 +49,6 @@ export const proyectos: ModuleDef<ProyectosState> = {
     }));
   },
   Widget: ProyectosWidget,
+  Screen: ProyectosScreen,
   tools: ['crear_proyecto', 'crear_hito', 'cerrar_hito'],
 };

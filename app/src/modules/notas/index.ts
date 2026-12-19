@@ -1,5 +1,6 @@
 import type { ModuleDef } from '../../core/types';
 import { NotasWidget } from './Widget';
+import { NotasScreen } from './Screen';
 import { DAY_RE } from '../../core/dates';
 
 export const NOTE_MAX = 280;
@@ -29,6 +30,7 @@ export const notas: ModuleDef<NotasState> = {
     return { scheduled: 0, progress: 0, complete: 0, count: ctx.get<NotasState>('notas')!.notes[key] ? 1 : 0 };
   },
   Widget: NotasWidget,
+  Screen: NotasScreen,
   tools: ['escribir_nota'],
 };
 

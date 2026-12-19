@@ -321,3 +321,41 @@ describe('IA sobre la versión nueva', async () => {
     expect(p.status).toBe('failed');
   });
 });
+
+describe('pantallas de módulo con las reglas de la v1', async () => {
+  const { viaV1 } = await import('./legacy');
+  const V1: any = await import('../../../js/store.js');
+
+  test('crear y archivar una tarea, con deshacer', () => {
+    const store = new Store(fromV1(fixtureV1()));
+    const enabled = setEnabled(store.state, 'notas', false).core.enabled;
+    store.update((s) => setEnabled(s, 'notas', false));
+    expect(viaV1(store, (v) => V1.upsertItem(v, { id: 'n1', kind: 'habit', name: 'Correr', days: [5], schedule: [{ from: TODAY, days: [5] }], start: TODAY, end: null, pauses: [], target: null, unit: '', time: null, goalId: null, projectId: null }))).toBe(true);
+    expect((store.state.modules.rutina as any).items.some((i: any) => i.id === 'n1')).toBe(true);
+    expect(store.state.core.enabled).toEqual(enabled); // los módulos activos no se pierden
+    // Con historial se archiva en vez de borrarse, para no repintar el pasado.
+    viaV1(store, (v) => V1.removeItem(v, 'h1', TODAY));
+    const h1 = (store.state.modules.rutina as any).items.find((i: any) => i.id === 'h1');
+    expect(h1.archived).toBe(true);
+    expect(dayCell(makeCtx(store.state), '2026-12-03', TODAY).scheduled).toBeGreaterThan(0);
+    store.undo();
+    expect((store.state.modules.rutina as any).items.find((i: any) => i.id === 'h1').archived).toBeFalsy();
+  });
+
+  test('una regla que no cambia nada no deja un paso de deshacer', () => {
+    const store = new Store(fromV1(fixtureV1()));
+    expect(viaV1(store, (v) => V1.addWin(v, { date: TODAY, text: '   ' }))).toBe(false);
+    expect(store.canUndo).toBe(false);
+  });
+
+  test('proyectos, hitos y objetivos', () => {
+    const store = new Store(fromV1(fixtureV1()));
+    viaV1(store, (v) => V1.upsertProject(v, { id: 'p9', name: 'Blog', goalId: 'g1', repos: ['a/b'], created: TODAY }));
+    viaV1(store, (v) => V1.upsertMilestone(v, { id: 'm9', projectId: 'p9', name: 'Lanzar' }));
+    viaV1(store, (v) => V1.deleteGoal(v, 'g1'));
+    const pr = store.state.modules.proyectos as any;
+    expect(pr.projects.find((p: any) => p.id === 'p9').goalId).toBe(null);
+    expect(pr.milestones.some((m: any) => m.id === 'm9')).toBe(true);
+    expect(store.state.core.goals.length).toBe(0);
+  });
+});

@@ -5,8 +5,8 @@ import { apply as applyV1, applyPatch, diffPatch, runAgent as runAgentJs } from 
 const runAgent = runAgentJs as (opts: any) => Promise<any>;
 import { addUsage, currentPick, loadAi, saveAi } from '../../../js/ai-keys.js';
 import { addMemory, memoryBlock, removeMemory } from '../../../js/ai-sessions.js';
-import { normalize as normalizeV1 } from '../../../js/store.js';
-import { fromV1, toV1, uid } from '../core/state';
+import { v2from } from '../core/legacy';
+import { toV1, uid } from '../core/state';
 import type { Store } from '../core/store';
 import type { StateV2 } from '../core/types';
 
@@ -14,11 +14,6 @@ export interface Proposal { id: string; tool: string; args: any; title: string; 
 export interface ChatMsg { id: string; role: 'user' | 'assistant' | 'error'; text: string; at?: string; model?: string; proposals?: Proposal[]; memories?: { id: string; text: string; action: string }[] }
 export interface AiData { keys: any[]; pick: { keyId: string; model: string } | null; chat: ChatMsg[]; usage: any[]; health: any; sessions: any[]; memory: any[]; sessionId: string | null; sessionTitle: string | null }
 
-const v2from = (v1: any, prev: StateV2): StateV2 => {
-  const next = fromV1(normalizeV1(v1));
-  // Lo que la v1 no guarda (nada, hoy) se mantendría aquí; los módulos activos ya viajan en settings.modulos.
-  return { ...next, core: { ...next.core, enabled: prev.core.enabled } };
-};
 
 /** Aplica una herramienta de la IA. Devuelve el parche para deshacerla, o el error. */
 export function applyTool(store: Store, p: Proposal, today: string): { ok: boolean; msg?: string; error?: string } {
