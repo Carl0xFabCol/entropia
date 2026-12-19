@@ -27,6 +27,10 @@ const changedAt = () => { try { return localStorage.getItem(CHANGE_KEY); } catch
 export const markChanged = () => { try { localStorage.setItem(CHANGE_KEY, new Date().toISOString()); } catch { /* nada */ } };
 const appBack = () => `${location.origin}${location.pathname}`;
 
+let current: Connections | null = null;
+/** Las conexiones de la app (las pantallas de módulo las leen sin pasarlas por props). */
+export const connections = () => current;
+
 export interface Auth { step: 'inicio' | 'codigo'; email: string; busy: boolean; error: string; config: any; sentAt: number; ts: string }
 
 export class Connections {
@@ -46,7 +50,7 @@ export class Connections {
   private listeners = new Set<() => void>();
   private timer: number | undefined;
 
-  constructor(private store: Store, private toast: (msg: string) => void) {}
+  constructor(public store: Store, private toast: (msg: string) => void) { current = this; }
 
   subscribe(fn: () => void) { this.listeners.add(fn); return () => { this.listeners.delete(fn); }; }
   notify() { for (const fn of this.listeners) fn(); }

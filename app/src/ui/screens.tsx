@@ -152,11 +152,13 @@ export function ModuleScreen({ id, ctx, store, today, onDone }: { id: string; ct
         <h1 style="flex:1;margin:0">{m.name}</h1>
         <button class="btn on" onClick={() => { store.update((s) => setEnabled(s, id, false)); location.hash = '#/modulos'; }}>Apagar</button>
       </div>
-      <div class="card">
-        <h2>{m.id === 'rutina' ? 'Cumplimiento' : 'Capa del mapa'}</h2>
-        <span class="muted">{m.id === 'rutina' ? 'Lo programado y lo cumplido cada día' : 'Días con actividad de este módulo'}</span>
-        <MiniMap ctx={ctx} today={today} only={id} />
-      </div>
+      {m.dayLayer && (
+        <div class="card">
+          <h2>{m.id === 'rutina' ? 'Cumplimiento' : 'Capa del mapa'}</h2>
+          <span class="muted">{m.id === 'rutina' ? 'Lo programado y lo cumplido cada día' : 'Días con actividad de este módulo'}</span>
+          <MiniMap ctx={ctx} today={today} only={id} />
+        </div>
+      )}
       {S ? <S ctx={ctx} today={today} store={store} onDone={onDone} /> : <p class="preview">La pantalla completa de {m.name} llega en la fase 2. Mientras, está en la <a href="./antigua/">versión anterior</a>.</p>}
     </>
   );
