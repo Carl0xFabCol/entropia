@@ -1,6 +1,7 @@
 import type { ModuleDef } from '../../core/types';
 import { ProyectosWidget } from './Widget';
 import type { Milestone, Project, ProyectosState } from './logic';
+import { updateModule } from '../../core/state';
 
 const isObj = (x: unknown): x is Record<string, any> => !!x && typeof x === 'object' && !Array.isArray(x);
 const list = (raw: unknown, ok: (x: any) => boolean) => (Array.isArray(raw) ? raw : []).filter((x) => isObj(x) && typeof x.id === 'string' && ok(x));
@@ -32,11 +33,19 @@ export const proyectos: ModuleDef<ProyectosState> = {
     }
     return { scheduled: 0, progress: 0, complete: 0, count };
   },
-  today(ctx, today) {
+  today(ctx, day) {
     const s = ctx.get<ProyectosState>('proyectos')!;
     const live = new Set(s.projects.filter((p) => !p.archived).map((p) => p.id));
-    return s.milestones.filter((m) => live.has(m.projectId) && m.date === today)
-      .map((m) => ({ id: m.id, moduleId: 'proyectos', text: `Hito: ${m.name}`, done: !!m.done, progress: m.done ? 1 : 0 }));
+    return s.milestones.filter((m) => live.has(m.projectId) && m.date === day)
+      .map((m) => ({ id: m.id, moduleId: 'proyectos', text: `Hito: ${m.name}`, done: !!m.done, progress: m.done ? 1 : 0, kind: 'check' as const }));
+  },
+  /** Cierra el hito con la fecha de hoy, o lo vuelve a abrir (como en la v1). */
+  tap(state, id, _day, today) {
+    const s = state.modules.proyectos as ProyectosState;
+    if (!s.milestones.some((m) => m.id === id)) return state;
+    return updateModule<ProyectosState>(state, 'proyectos', (p) => ({
+      ...p, milestones: p.milestones.map((m) => (m.id === id ? { ...m, done: m.done ? null : today } : m)),
+    }));
   },
   Widget: ProyectosWidget,
   tools: ['crear_proyecto', 'crear_hito', 'cerrar_hito'],

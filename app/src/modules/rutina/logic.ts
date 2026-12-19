@@ -1,5 +1,5 @@
 // Reglas de Rutina (antes js/logic.js): qué toca cada día y cuánto se cumplió. Mismo resultado que la v1.
-import { weekday, type DayKey } from '../../core/dates';
+import { addDays, weekday, type DayKey } from '../../core/dates';
 import type { Ctx } from '../../core/types';
 import type { ProyectosState } from '../proyectos/logic';
 import { projectRepos } from '../proyectos/logic';
@@ -26,7 +26,7 @@ export interface Item {
 export interface Break { id: string; from: DayKey; to: DayKey | null }
 export interface RutinaState {
   items: Item[];
-  logs: Record<DayKey, Record<string, number>>;
+  logs: Record<DayKey, Record<string, number | boolean>>;
   breaks: Break[];
   settings: Record<string, unknown>;
 }
@@ -57,7 +57,7 @@ export function isScheduled(it: Item, key: DayKey): boolean {
 }
 
 /** Aporte de una tarea al día, de 0 a 1. */
-export function progress(it: Item, value: number | boolean | undefined): number {
+export function progress(it: Item, value: number | boolean | null | undefined): number {
   if (!value) return 0;
   if (it.target) return Math.min(Number(value) / it.target, 1);
   return 1;
@@ -82,7 +82,7 @@ export function sourceValue(ctx: Ctx, source: string, key: DayKey, projectId: st
 }
 
 /** Registro del día con las tareas que se cumplen solas ya calculadas. */
-export function dayLog(ctx: Ctx, s: RutinaState, key: DayKey, items = s.items): Record<string, number> {
+export function dayLog(ctx: Ctx, s: RutinaState, key: DayKey, items = s.items): Record<string, number | boolean> {
   const base = s.logs[key] || {};
   let log = base;
   for (const it of items) {
@@ -120,4 +120,18 @@ export function dayTotals(ctx: Ctx, s: RutinaState, key: DayKey, today: DayKey, 
     if (p >= 1) complete++;
   }
   return { items, log, total: items.length, sum, complete };
+}
+
+/** Solo se puede marcar hoy y ayer: el mapa es honesto sin castigar un olvido. */
+export const canEdit = (key: DayKey, today: DayKey) => key === today || key === addDays(today, -1);
+
+/** Apunta el valor de una tarea en un día; vacío lo borra. Igual que setLog de la v1. */
+export function setLog(s: RutinaState, key: DayKey, itemId: string, value: number | boolean | null): RutinaState {
+  const day: Record<string, any> = { ...(s.logs[key] || {}) };
+  if (!value) delete day[itemId];
+  else day[itemId] = value;
+  const logs = { ...s.logs };
+  if (Object.keys(day).length) logs[key] = day;
+  else delete logs[key];
+  return { ...s, logs };
 }

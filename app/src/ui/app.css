@@ -28,7 +28,7 @@ h2 { margin: 0; font-size: 15px; font-weight: 600; }
 .rest { border: 1px solid var(--line-2); } .future { border: 1px dashed var(--dim); } .none { opacity: .25; border: 1px solid var(--line); }
 .today { outline: 2px solid var(--text); outline-offset: 1px; }
 .tasks { display: flex; flex-direction: column; gap: 8px; }
-.task { display: flex; align-items: center; gap: 12px; min-height: 48px; padding: 8px 12px; border-radius: 12px; background: var(--surface); border: 1px solid var(--line); }
+.task { width: 100%; text-align: left; display: flex; align-items: center; gap: 12px; min-height: 48px; padding: 8px 12px; border-radius: 12px; background: var(--surface); border: 1px solid var(--line); }
 .box { width: 22px; height: 22px; flex: none; border-radius: 7px; border: 1.5px solid var(--dim); display: flex; align-items: center; justify-content: center; }
 .box.on { background: var(--amber); border-color: var(--amber); }
 .task .t { flex: 1; min-width: 0; font-size: 14px; }
@@ -51,3 +51,12 @@ h2 { margin: 0; font-size: 15px; font-weight: 600; }
 .ask span:first-child { flex: 1; }
 .mic { width: 36px; height: 36px; border-radius: 18px; background: var(--amber); display: flex; align-items: center; justify-content: center; }
 .back { width: 44px; height: 44px; margin-left: -10px; border-radius: 22px; display: flex; align-items: center; justify-content: center; }
+.task:disabled { cursor: default; }
+.task .sub { display: block; font-size: 12px; color: var(--muted); text-decoration: none; }
+.box.part { border-color: var(--amber-3); }
+.seg { display: flex; gap: 2px; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 2px; }
+.seg button { border: 0; background: transparent; color: var(--muted); font-size: 12px; min-height: 32px; padding: 0 12px; border-radius: 8px; }
+.seg button.on { background: var(--surface-2); color: var(--amber); font-weight: 600; }
+.toast { position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(88px + env(safe-area-inset-bottom)); max-width: calc(100% - 32px); width: 520px; display: flex; align-items: center; gap: 12px; background: var(--surface-2); border: 1px solid var(--line-2); border-radius: 14px; padding: 8px 8px 8px 14px; font-size: 14px; box-shadow: 0 8px 24px rgba(0,0,0,.4); }
+.toast span { flex: 1; min-width: 0; }
+.toast button { min-height: 40px; padding: 0 14px; border-radius: 10px; border: 0; background: transparent; color: var(--amber); font-weight: 600; }

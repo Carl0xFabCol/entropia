@@ -12,4 +12,5 @@ export const ICONS = {
   mic: 'M9 6a3 3 0 0 1 6 0v5a3 3 0 0 1-6 0zM5 11a7 7 0 0 0 14 0M12 18v3',
   back: 'M15 6l-6 6 6 6',
   check: 'M5 12l5 5L20 7',
+  plus: 'M12 5v14M5 12h14',
 };
