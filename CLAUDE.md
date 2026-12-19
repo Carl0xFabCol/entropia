@@ -5,7 +5,7 @@ ERP personal por módulos, asistido por IA, en español. El usuario escribe en e
 ## Dos versiones en el mismo repo
 
 - **Nueva** (`app/`, Vite + TypeScript + Preact): se publica en la raíz de GitHub Pages. Aquí va el trabajo nuevo.
-- **Anterior** (`index.html`, `js/`, `css/`, `sw.js` en la raíz del repo, sin compilación): se publica en `/antigua/`. Sigue siendo donde están la cuenta (inicio de sesión), GitHub, el servidor de agentes, el puente MCP y el Panel hasta que la nueva los tenga. Solo arreglos.
+- **Anterior** (`index.html`, `js/`, `css/`, `sw.js` en la raíz del repo, sin compilación): se publica en `/antigua/`. Ya solo le falta a la nueva el Panel (GitHub, agentes, noticias) y la vista de repositorios. Solo arreglos.
 - Comparten origen y por tanto `localStorage`. Mientras convivan, la nueva lee y guarda en `entropia:v1` (con `toV1`, lo inverso de `fromV1`; los módulos activos van en `settings.modulos`) y recarga si la otra versión cambia los datos. Nada se guarda aún en `entropia:v2`.
 
 ## Arquitectura de la nueva
@@ -14,6 +14,7 @@ ERP personal por módulos, asistido por IA, en español. El usuario escribe en e
 - `app/src/modules/<id>`: `index.ts` (definición, con `today` y `tap` para lo que se toca en Inicio), `logic.ts` (reglas puras), `Widget.tsx`, `Screen.tsx` (recibe `ScreenProps`: ctx, today, store, onDone). Hojas con `ui/Sheet.tsx` (`<dialog>`). Registrar en `modules/index.ts`. Cada herramienta de IA tiene un dueño: un módulo o `CORE_TOOLS`.
 - Datos v2: `{ version: 2, core: { enabled, settings, goals, log: { wins, activity } }, modules: { rutina, proyectos, finanzas, notas } }`.
 - `app/src/core/legacy.ts`: `viaV1(store, fn)` aplica una regla de `js/store.js` (crear tareas, proyectos, hitos, logros, objetivos, pausas, vacaciones…) sobre `toV1(estado)` y vuelve a v2, con Deshacer. Así las dos versiones siguen exactamente las mismas reglas.
+- `app/src/sync/connections.ts`: cuenta y servidor (`js/remote.js`, `account.js`), GitHub (`github.js`) y carpeta MCP (`bridge.js`, `vault.js`) sobre `toV1`; aplica lo que llega con `applying = true` (no marca `entropia:cambio` ni vuelve a sincronizar). Cada cambio local marca `entropia:cambio` y sube en 2,5 s. Atiende las vueltas `?acceso=` y `?github=`. UI en `ui/Cuenta.tsx` y `ui/Conexiones.tsx` (dentro de Ajustes).
 - `app/src/ai/bridge.ts`: la IA de la nueva reutiliza `js/ai-*.js` (agente, proveedores, claves, sesiones, voz) sobre `toV1(state)`; `applyTool`/`undoTool` pasan por el `Store` y guardan el parche para deshacer. Datos de la IA en `entropia:ia`, compartidos con la anterior.
 - `app/src/ui`: pantallas (Inicio, Módulos, pantalla de módulo, `#/mapa` con el año y el detalle del día), barra inferior Inicio | IA | Módulos.
 - Las reglas del mapa deben dar lo mismo que `js/logic.js` (`dayStats`): hay una prueba de paridad en `app/src/core/core.test.ts`.
@@ -32,5 +33,5 @@ ERP personal por módulos, asistido por IA, en español. El usuario escribe en e
 ## Hoja de ruta
 
 - Fase 1 (hecha): base nueva, núcleo, módulos, migración y vista de solo lectura.
-- Fase 2 (en curso; hecho: marcar tareas de hoy y ayer, cerrar hitos, apuntar/editar/borrar movimientos en la pantalla de Finanzas y la nota del día, IA en `#/ia`, pantallas de Rutina (tareas, pausas, vacaciones), Proyectos (proyectos, hitos, logros, objetivos) y Notas (semana, Obsidian), el mapa del año, Ajustes en `#/ajustes` (tema, avisos, copia, CSV, borrar) y patrimonio y categorías, todo con Deshacer y guardando en v1): cuenta, GitHub, servidor de agentes, puente MCP y panel, paso definitivo a `entropia:v2` (con copia de la v1) y retirar `/antigua/`.
+- Fase 2 (en curso; hecho: marcar tareas de hoy y ayer, cerrar hitos, apuntar/editar/borrar movimientos en la pantalla de Finanzas y la nota del día, IA en `#/ia`, pantallas de Rutina (tareas, pausas, vacaciones), Proyectos (proyectos, hitos, logros, objetivos) y Notas (semana, Obsidian), el mapa del año, Ajustes en `#/ajustes` (tema, avisos, copia, CSV, borrar) patrimonio y categorías, cuenta, GitHub, servidor de agentes y puente MCP, todo guardando en v1): panel y repositorios, paso definitivo a `entropia:v2` (con copia de la v1) y retirar `/antigua/`.
 - Fase 3: sincronización por módulo con el servidor. Fase 4: módulos nuevos (Salud, Contactos, Documentos, Compras…), preguntando antes.

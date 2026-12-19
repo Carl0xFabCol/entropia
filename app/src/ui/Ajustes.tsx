@@ -7,6 +7,9 @@ import { fromKey } from '../core/dates';
 import { download } from './download';
 import { Icon, ICONS } from './Icon';
 import { Sheet } from './Sheet';
+import type { Connections } from '../sync/connections';
+import { AccountSection } from './Cuenta';
+import { GithubSection, McpSection, ServidorSection } from './Conexiones';
 import * as B1 from '../../../js/backup.js';
 import * as L1 from '../../../js/logic.js';
 import * as S1 from '../../../js/store.js';
@@ -47,7 +50,15 @@ function Summary({ st }: { st: any }) {
   );
 }
 
-export function Ajustes({ store, ai, today, onDone }: { store: Store; ai: AiStore; today: string; onDone: (msg: string) => void }) {
+/** Borra todos los datos de este dispositivo (también la IA). */
+export function wipeDevice(store: Store, ai: AiStore) {
+  ai.stop();
+  for (const k of ['entropia:ia', 'entropia:ia-borrador', UNDO_KEY]) { try { localStorage.removeItem(k); } catch { /* nada */ } }
+  ai.reload();
+  store.update((s) => ({ ...fromV1(emptyV1()), core: { ...fromV1(emptyV1()).core, enabled: s.core.enabled } }));
+}
+
+export function Ajustes({ store, ai, conn, today, onDone }: { store: Store; ai: AiStore; conn: Connections; today: string; onDone: (msg: string) => void }) {
   const core = store.state.core.settings as Record<string, any>;
   const rs = ((store.state.modules.rutina as any)?.settings || {}) as Record<string, any>;
   const [pending, setPending] = useState<{ state: any; exportedAt: string | null } | null>(null);
@@ -93,10 +104,7 @@ export function Ajustes({ store, ai, today, onDone }: { store: Store; ai: AiStor
   };
   const wipeAll = () => {
     if (!wipe) { setWipe(true); return; }
-    ai.stop();
-    for (const k of ['entropia:ia', 'entropia:ia-borrador', UNDO_KEY]) { try { localStorage.removeItem(k); } catch { /* nada */ } }
-    ai.reload();
-    store.update((s) => ({ ...fromV1(emptyV1()), core: { ...fromV1(emptyV1()).core, enabled: s.core.enabled } }));
+    wipeDevice(store, ai);
     setWipe(false);
     onDone('Datos borrados');
   };
@@ -110,6 +118,7 @@ export function Ajustes({ store, ai, today, onDone }: { store: Store; ai: AiStor
         <h1 style="flex:1;margin:0">Ajustes</h1>
       </div>
 
+      <AccountSection conn={conn} store={store} onWipe={() => wipeDevice(store, ai)} />
       <section class="card stack">
         <label class="setting">
           <span>Tema claro</span>
@@ -132,9 +141,13 @@ export function Ajustes({ store, ai, today, onDone }: { store: Store; ai: AiStor
         <a class="btn" style="display:flex;align-items:center;justify-content:center" href="#/ia">Abrir la IA</a>
       </section>
 
+      <GithubSection conn={conn} store={store} today={today} />
+      <ServidorSection conn={conn} />
+      <McpSection conn={conn} store={store} />
+
       <section class="card stack">
         <h2>Tus datos</h2>
-        <p class="muted" style="margin:0">Todo se guarda en este dispositivo (salvo lo que envías a la IA cuando hablas con ella). La copia es un archivo con todo: guárdala en la nube o envíatela, y restáurala en otro dispositivo para seguir donde lo dejaste.</p>
+        <p class="muted" style="margin:0">{conn.signedIn() ? 'Todo se guarda en este dispositivo y en tu cuenta' : 'Todo se guarda en este dispositivo'} (salvo lo que envías a la IA cuando hablas con ella). La copia es un archivo con todo: guárdala en la nube o envíatela, y restáurala en otro dispositivo para seguir donde lo dejaste.</p>
         <p class="muted" style="margin:0">{days === null ? 'Aún no has guardado ninguna copia.' : `Última copia: ${days <= 0 ? 'hoy' : days === 1 ? 'ayer' : `hace ${days} días`}${days >= 30 ? '. Conviene guardar otra.' : '.'}`}</p>
         <button class="btn primary block" onClick={exportJson}>Guardar copia de seguridad</button>
         <label class="btn block filebtn">Restaurar una copia<input type="file" accept=".json,application/json,text/plain" class="sr" onChange={onFile} /></label>
@@ -143,7 +156,7 @@ export function Ajustes({ store, ai, today, onDone }: { store: Store; ai: AiStor
         {installEvent && <button class="btn block" onClick={async () => { await installEvent.prompt(); installEvent = null; force((n) => n + 1); }}>Instalar Entropía</button>}
         <button class="btn danger block" onClick={wipeAll}>{wipe ? 'Toca otra vez para borrar todo' : 'Borrar todos los datos'}</button>
       </section>
-      <p class="muted" style="text-align:center;margin:0">Entropía {typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : ''} · datos locales</p>
+      <p class="muted" style="text-align:center;margin:0">Entropía {typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : ''} · {conn.signedIn() ? 'con cuenta' : 'datos locales'}</p>
 
       {pending && (
         <Sheet title="Restaurar copia" onClose={() => setPending(null)}>

@@ -40,6 +40,16 @@ jobs:
         with:
           node-version: 22
       - run: npm ci
+      # Antes de compilar: la versión nueva y la anterior leen el servidor de js/config.js
+      - name: Servidor de cuentas (variable ENTROPIA_SERVER_URL del repositorio)
+        env:
+          SERVER: ${{ vars.ENTROPIA_SERVER_URL }}
+        run: |
+          if [ -z "$SERVER" ]; then echo "Sin ENTROPIA_SERVER_URL: la app usará el servidor conectado a mano."; exit 0; fi
+          if ! printf '%s' "$SERVER" | grep -Eq '^https://[A-Za-z0-9.-]+(:[0-9]+)?(/[A-Za-z0-9._~/-]*)?$'; then echo "::error::ENTROPIA_SERVER_URL no es una dirección https válida."; exit 1; fi
+          SERVER="${SERVER%/}"
+          sed -i "s#export const SERVER_URL = '';#export const SERVER_URL = '$SERVER';#" js/config.js
+          grep -q "$SERVER" js/config.js
       # Versión nueva (Vite + TypeScript + Preact) en la raíz; la anterior, tal cual, en /antigua/
       - run: npm run build
       - name: Preparar la carpeta publicada
@@ -49,15 +59,6 @@ jobs:
           cp -r index.html manifest.webmanifest sw.js css js fonts icons _site/antigua/
           # Cada despliegue renueva la caché del service worker de la versión anterior
           sed -i "s/const VERSION = 'entropia-v1'/const VERSION = 'entropia-${GITHUB_SHA::7}'/" _site/antigua/sw.js
-      - name: Servidor de cuentas (variable ENTROPIA_SERVER_URL del repositorio)
-        env:
-          SERVER: ${{ vars.ENTROPIA_SERVER_URL }}
-        run: |
-          if [ -z "$SERVER" ]; then echo "Sin ENTROPIA_SERVER_URL: la app usará el servidor conectado a mano."; exit 0; fi
-          if ! printf '%s' "$SERVER" | grep -Eq '^https://[A-Za-z0-9.-]+(:[0-9]+)?(/[A-Za-z0-9._~/-]*)?$'; then echo "::error::ENTROPIA_SERVER_URL no es una dirección https válida."; exit 1; fi
-          SERVER="${SERVER%/}"
-          sed -i "s#export const SERVER_URL = '';#export const SERVER_URL = '$SERVER';#" _site/antigua/js/config.js
-          grep -q "$SERVER" _site/antigua/js/config.js
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v4
         with:
