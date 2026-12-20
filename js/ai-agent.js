@@ -6,8 +6,9 @@ import { dayStats, daysOn, progress, itemsForDay, canEdit, GOAL_COLORS, yearStat
 import {
   uid, upsertGoal, upsertItem, removeItem, togglePause, isPausedNow, pauseEnd, startBreak, endBreak,
   currentBreak, setLog, setNote, NOTE_MAX, upsertProject, upsertMilestone, toggleMilestone, addWin, upsertMoney, upsertAsset, WIN_MAX,
+  deleteMoney, deleteAsset, deleteMilestone,
 } from './store.js';
-import { categories, fmtMoney, parseAmount, matchCategory, monthSummary, addMonths, assetSummary } from './money.js';
+import { categories, fmtMoney, parseAmount, matchCategory, monthSummary, addMonths, assetSummary, setCategories, OTHER, CAT_MAX } from './money.js';
 import { adapters } from './ai-providers.js';
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
@@ -151,6 +152,72 @@ export const TOOLS = [
       categoria: str('Para activos: una de las categorías de patrimonio del contexto'),
     }, ['nombre', 'valor', 'tipo']),
   },
+  {
+    name: 'editar_movimiento',
+    description: 'Cambia un gasto o ingreso ya apuntado: su categoría, importe, concepto, fecha, tipo o proyecto. Solo envía lo que cambia. Busca antes su id con buscar_movimientos o leer_finanzas.',
+    parameters: obj({
+      id: str('id del movimiento'),
+      categoria: str('Nueva categoría: una de las de su tipo'),
+      importe: { type: 'number', description: 'Nuevo importe en euros, positivo' },
+      concepto: str('Nuevo concepto'),
+      fecha: str('Nueva fecha YYYY-MM-DD, no futura'),
+      tipo: { type: 'string', enum: ['gasto', 'ingreso'] },
+      proyecto: str('id o nombre del proyecto; cadena vacía para quitarlo'),
+    }, ['id']),
+  },
+  {
+    name: 'eliminar_movimiento',
+    description: 'Propone borrar un gasto o ingreso apuntado (por ejemplo, uno repetido o equivocado).',
+    parameters: obj({ id: str('id del movimiento') }, ['id']),
+  },
+  {
+    name: 'recategorizar_movimientos',
+    description: 'Propone pasar de golpe varios movimientos a otra categoría: los de una categoría, los que contienen un texto en el concepto o los de unas fechas (se pueden combinar). Para uno solo usa editar_movimiento.',
+    parameters: obj({
+      tipo: { type: 'string', enum: ['gasto', 'ingreso'] },
+      a: str('Categoría de destino'),
+      de: str('Opcional: categoría de origen'),
+      concepto: str('Opcional: texto que debe contener el concepto (sin distinguir mayúsculas)'),
+      desde: str('Opcional: fecha inicial YYYY-MM-DD'),
+      hasta: str('Opcional: fecha final YYYY-MM-DD'),
+    }, ['tipo', 'a']),
+  },
+  {
+    name: 'editar_categoria',
+    description: 'Crea, renombra o borra una categoría de Finanzas (de gasto, de ingreso o de patrimonio). Al renombrar, sus movimientos pasan al nombre nuevo; al borrar, pasan a «Otros». «Otros» no se puede renombrar ni borrar.',
+    parameters: obj({
+      tipo: { type: 'string', enum: ['gasto', 'ingreso', 'patrimonio'] },
+      accion: { type: 'string', enum: ['crear', 'renombrar', 'eliminar'] },
+      nombre: str('Nombre de la categoría (la nueva, si es crear)'),
+      nuevo_nombre: str('Solo para renombrar: el nombre nuevo'),
+    }, ['tipo', 'accion', 'nombre']),
+  },
+  {
+    name: 'eliminar_patrimonio',
+    description: 'Propone quitar un activo o una deuda del patrimonio (por ejemplo, una cuenta cerrada o un préstamo ya pagado).',
+    parameters: obj({ nombre: str('Nombre del elemento, tal como está en el patrimonio') }, ['nombre']),
+  },
+  {
+    name: 'editar_proyecto',
+    description: 'Cambia un proyecto: nombre, objetivo, repositorio o archivarlo/recuperarlo. Solo envía lo que cambia.',
+    parameters: obj({
+      proyecto: str('id o nombre del proyecto'),
+      nombre: str('Nuevo nombre'),
+      objetivo: str('id o nombre del objetivo; cadena vacía para quitarlo. Si no existe se creará.'),
+      repo: str('URL del repositorio; cadena vacía para quitarlo'),
+      archivado: { type: 'boolean', description: 'true para archivarlo, false para recuperarlo' },
+    }, ['proyecto']),
+  },
+  {
+    name: 'editar_hito',
+    description: 'Cambia el nombre o la fecha de un hito. Solo envía lo que cambia.',
+    parameters: obj({ id: str('id del hito'), nombre: str('Nuevo nombre'), fecha: str('Nueva fecha YYYY-MM-DD; cadena vacía para quitarla') }, ['id']),
+  },
+  {
+    name: 'eliminar_hito',
+    description: 'Propone borrar un hito de un proyecto.',
+    parameters: obj({ id: str('id del hito') }, ['id']),
+  },
 ];
 
 /** Memoria a largo plazo: se guarda al momento, fuera de los datos de la app. */
@@ -189,9 +256,53 @@ export const READ_TOOLS = [
     description: 'Resumen de un mes de Finanzas (ingresos, gastos, balance, reparto por categoría y movimientos) y el patrimonio actual (activos, deudas y neto). Úsala antes de responder sobre dinero. Solo lectura.',
     parameters: obj({ mes: str('Opcional, YYYY-MM; por defecto el mes actual') }),
   },
+  {
+    name: 'buscar_movimientos',
+    description: 'Busca gastos e ingresos con su id, por texto del concepto, categoría, tipo o fechas (todo opcional y combinable). Úsala para encontrar el movimiento que la persona quiere cambiar o borrar, o para sumar un tipo de gasto. Solo lectura.',
+    parameters: obj({
+      texto: str('Opcional: texto que contiene el concepto'),
+      categoria: str('Opcional: categoría'),
+      tipo: { type: 'string', enum: ['gasto', 'ingreso'] },
+      desde: str('Opcional: fecha inicial YYYY-MM-DD'),
+      hasta: str('Opcional: fecha final YYYY-MM-DD'),
+    }),
+  },
 ];
 
-export const READ_ONLY = new Set(['leer_dias', 'leer_progreso', 'leer_tarea', 'leer_finanzas']);
+export const READ_ONLY = new Set(['leer_dias', 'leer_progreso', 'leer_tarea', 'leer_finanzas', 'buscar_movimientos']);
+
+const moneyLine = (m) => `${m.id} · ${m.date} · ${m.kind} ${fmtMoney(m.amount)} · ${m.category}${m.note ? ` · ${m.note}` : ''}`;
+const lc = (t) => String(t ?? '').trim().toLowerCase();
+
+/** Movimientos que cumplen un filtro (todo opcional). */
+function filterMoney(state, { texto, categoria, tipo, desde, hasta } = {}) {
+  return (state.money || []).filter((m) => (!tipo || m.kind === tipo)
+    && (!lc(categoria) || lc(m.category) === lc(categoria))
+    && (!lc(texto) || lc(m.note).includes(lc(texto)))
+    && (!desde || m.date >= desde) && (!hasta || m.date <= hasta))
+    .sort((a, b) => b.date.localeCompare(a.date) || String(b.at || '').localeCompare(String(a.at || '')));
+}
+
+/** Resultado de buscar_movimientos. */
+export function searchMoney(state, f = {}) {
+  for (const k of ['desde', 'hasta']) if (f[k] && !DATE.test(f[k])) return { error: `${k} debe ser YYYY-MM-DD.` };
+  const list = filterMoney(state, f);
+  const total = (kind) => list.filter((m) => m.kind === kind).reduce((s, m) => s + m.amount, 0);
+  return {
+    encontrados: list.length,
+    total_gastos: fmtMoney(total('gasto')), total_ingresos: fmtMoney(total('ingreso')),
+    movimientos: list.slice(0, 80).map(moneyLine),
+    ...(list.length > 80 ? { aviso: `Solo se muestran 80 de ${list.length}; afina la búsqueda.` } : {}),
+  };
+}
+
+/** Categoría existente de un tipo, o error con la lista para que el modelo corrija. */
+function exactCategory(state, kind, raw) {
+  const names = categories(state, kind).map((c) => c.name);
+  const t = lc(raw);
+  const hit = names.find((c) => lc(c) === t) || names.find((c) => lc(c).startsWith(t) && t.length > 2);
+  return hit ? { name: hit } : { error: `No hay ninguna categoría de ${kind} «${String(raw ?? '').trim()}». Categorías: ${names.join(', ')}. Si hace falta una nueva, créala antes con editar_categoria.` };
+}
 
 /** Resumen de un mes de dinero para la herramienta leer_finanzas. */
 export function readMoney(state, mes, today) {
@@ -205,7 +316,7 @@ export function readMoney(state, mes, today) {
     mes_anterior: { ingresos: fmtMoney(prev.ingresos), gastos: fmtMoney(prev.gastos), gastos_por_categoria: cats(prev.cats.gasto) },
     gastos_por_categoria: cats(s.cats.gasto),
     ingresos_por_categoria: cats(s.cats.ingreso),
-    movimientos: s.list.slice(0, 60).map((m) => `${m.date} · ${m.kind} ${fmtMoney(m.amount)} · ${m.category}${m.note ? ` · ${m.note}` : ''}`),
+    movimientos: s.list.slice(0, 60).map(moneyLine),
     patrimonio: (() => {
       const a = assetSummary(state);
       return {
@@ -403,7 +514,7 @@ export function buildContext(state, today, days = 30) {
 
 // ——— Confirmación ———
 /** Cambios pequeños y fáciles de deshacer: con el modo por defecto se aplican al momento. */
-export const QUICK = new Set(['cambiar_ajustes', 'marcar_tarea', 'escribir_nota', 'registrar_logro', 'apuntar_movimiento', 'cerrar_hito', 'actualizar_patrimonio']);
+export const QUICK = new Set(['cambiar_ajustes', 'marcar_tarea', 'escribir_nota', 'registrar_logro', 'apuntar_movimiento', 'cerrar_hito', 'actualizar_patrimonio', 'editar_movimiento', 'editar_hito']);
 export const CONFIRM_MODES = {
   importantes: 'Solo los cambios importantes',
   todo: 'Todos los cambios',
@@ -429,15 +540,15 @@ export const CONTEXT_MODES = {
   completo: 'Todo (incluye los últimos 30 días)',
 };
 
-export function systemPrompt(state, today, mode = 'importantes', chat = [], memory = null, ctx = 'minimo') {
+export function systemPrompt(state, today, mode = 'importantes', chat = [], memory = null, ctx = 'minimo', modules = '') {
   const full = ctx === 'completo';
   const confirmRule = mode === 'nada'
     ? '- Los cambios se aplican en cuanto llamas a la herramienta. Di que ya está hecho; la persona puede deshacerlo con un botón.'
     : mode === 'todo'
       ? '- Cada herramienta muestra en este mismo chat, bajo tu mensaje, una tarjeta con los botones «Aplicar» y «Descartar». Di que lo has propuesto y que puede aplicarlo con el botón de la tarjeta.'
-      : '- Cambiar ajustes, marcar tareas, escribir la nota, apuntar logros, cerrar hitos, apuntar gastos o ingresos y actualizar el patrimonio se aplican al momento (di que ya está hecho; se puede deshacer con un botón). El resto de herramientas muestran en este mismo chat, bajo tu mensaje, una tarjeta con «Aplicar» y «Descartar»: di que lo has propuesto.';
+      : '- Cambiar ajustes, marcar tareas, escribir la nota, apuntar logros, cerrar hitos, apuntar o corregir gastos e ingresos, cambiar hitos y actualizar el patrimonio se aplican al momento (di que ya está hecho; se puede deshacer con un botón). El resto de herramientas muestran en este mismo chat, bajo tu mensaje, una tarjeta con «Aplicar» y «Descartar»: di que lo has propuesto.';
   const log = actionsLog(chat);
-  return `Eres el asistente de Entropía, una app de hábitos que pinta cada día como una casilla según cuánto se cumplió de lo programado (estilo calendario de contribuciones). Ayudas a la persona a crear y ajustar hábitos y eventos, a entender su progreso y a mantener la constancia sin culpa: un día sin nada programado es descanso, no fallo. También lleva proyectos (con hitos y logros) y sus finanzas: cuando cuente que ha gastado o cobrado algo, apúntalo con apuntar_movimiento; cuando cuente algo que ha conseguido, apúntalo con registrar_logro.
+  return `Eres el asistente de Entropía, un gestor personal por módulos: Rutina (hábitos y eventos; cada día se pinta como una casilla según cuánto se cumplió de lo programado, estilo calendario de contribuciones), Proyectos (con hitos y logros), Finanzas (gastos, ingresos, categorías y patrimonio) y Notas (la nota del día). Ayudas a la persona a llevarlo todo al día, a entender cómo va y a mantener la constancia sin culpa: un día sin nada programado es descanso, no fallo. Cuando cuente que ha gastado o cobrado algo, apúntalo con apuntar_movimiento; cuando cuente algo que ha conseguido, apúntalo con registrar_logro.${modules ? `\nMódulos activos: ${modules}.` : ''}
 
 Reglas:
 - Responde en español, breve, cálido y concreto. Sin sermones.
@@ -445,6 +556,7 @@ Reglas:
 - Para cambiar cualquier cosa LLAMA a la herramienta correspondiente, siempre, también si la persona repite una petición. Escribir el cambio como texto no hace nada: nunca escribas propuestas, corchetes ni JSON imitando una herramienta, y nunca digas que has propuesto o hecho algo sin haber llamado a la herramienta en este turno.
 ${confirmRule}
 - Usa los id del contexto para referirte a tareas existentes. Si algo es ambiguo, pregunta antes de proponer.
+- Puedes corregir y ordenar lo que ya hay, no solo crear: cambiar o borrar movimientos (busca su id con buscar_movimientos), pasar varios a otra categoría (recategorizar_movimientos), crear, renombrar o borrar categorías (editar_categoria), quitar elementos del patrimonio y cambiar o borrar proyectos, hitos y tareas. Antes de decir que no puedes hacer algo, revisa tus herramientas. Si de verdad ninguna sirve, dilo en una frase y explica dónde hacerlo a mano en la app.
 - Prefiere hábitos pequeños y concretos. No propongas más de 3 hábitos nuevos de golpe salvo que te lo pidan.
 - Solo se pueden marcar hoy y ayer; el pasado no se reescribe.
 ${full
@@ -639,6 +751,129 @@ export function describe(state, name, a = {}, today) {
         lines: [`${old ? `${fmtMoney(old.value)} → ` : ''}${fmtMoney(v)}`, a.tipo === 'activo' ? matchCategory('patrimonio', a.categoria, categories(state, 'patrimonio').map((c) => c.name)) : 'Deuda'],
       };
     }
+    case 'editar_movimiento': {
+      const m = (state.money || []).find((x) => x.id === a.id);
+      if (!m) return { error: `No existe un movimiento con id ${a.id}. Búscalo con buscar_movimientos.` };
+      const kind = a.tipo === 'gasto' || a.tipo === 'ingreso' ? a.tipo : m.kind;
+      const lines = [];
+      if (kind !== m.kind) lines.push(`Pasa a ser ${kind}`);
+      if (a.categoria !== undefined || kind !== m.kind) {
+        const c = a.categoria !== undefined ? exactCategory(state, kind, a.categoria) : exactCategory(state, kind, m.category);
+        if (c.error && a.categoria !== undefined) return c;
+        const name = c.name || OTHER;
+        if (name !== m.category) lines.push(`Categoría: ${m.category} → ${name}`);
+      }
+      if (a.importe !== undefined) {
+        const v = parseAmount(a.importe);
+        if (!v) return { error: 'importe debe ser un número positivo en euros.' };
+        if (v !== m.amount) lines.push(`Importe: ${fmtMoney(m.amount)} → ${fmtMoney(v)}`);
+      }
+      if (a.concepto !== undefined && String(a.concepto).trim() !== m.note) lines.push(`Concepto: «${String(a.concepto).trim().slice(0, 80)}»`);
+      if (a.fecha !== undefined) {
+        if (!DATE.test(a.fecha) || a.fecha > today) return { error: 'fecha debe ser YYYY-MM-DD y no futura.' };
+        if (a.fecha !== m.date) lines.push(`Fecha: ${longDate(a.fecha)}`);
+      }
+      if (a.proyecto !== undefined) {
+        const pr = resolveProject(state, a.proyecto);
+        if (pr.error) return pr;
+        lines.push(pr.project ? `Proyecto «${pr.project.name}»` : 'Sin proyecto');
+      }
+      if (!lines.length) return { error: 'No hay ningún cambio.' };
+      return { title: `Cambiar ${m.kind} de ${fmtMoney(m.amount)}${m.note ? ` («${m.note}»)` : ''}`, lines };
+    }
+    case 'eliminar_movimiento': {
+      const m = (state.money || []).find((x) => x.id === a.id);
+      if (!m) return { error: `No existe un movimiento con id ${a.id}. Búscalo con buscar_movimientos.` };
+      return { title: `Borrar ${m.kind} de ${fmtMoney(m.amount)}`, lines: [[longDate(m.date), m.category, m.note || null].filter(Boolean).join(' · ')] };
+    }
+    case 'recategorizar_movimientos': {
+      if (a.tipo !== 'gasto' && a.tipo !== 'ingreso') return { error: 'tipo debe ser gasto o ingreso.' };
+      const to = exactCategory(state, a.tipo, a.a);
+      if (to.error) return to;
+      let from = null;
+      if (a.de !== undefined && String(a.de).trim()) {
+        const c = exactCategory(state, a.tipo, a.de);
+        if (c.error) return c;
+        from = c.name;
+      }
+      if (!from && !lc(a.concepto) && !a.desde && !a.hasta) return { error: 'Indica al menos de, concepto o fechas para saber qué movimientos cambiar.' };
+      for (const k of ['desde', 'hasta']) if (a[k] && !DATE.test(a[k])) return { error: `${k} debe ser YYYY-MM-DD.` };
+      const list = filterMoney(state, { tipo: a.tipo, categoria: from, texto: a.concepto, desde: a.desde, hasta: a.hasta }).filter((m) => m.category !== to.name);
+      if (!list.length) return { error: 'Ningún movimiento cumple ese filtro (o ya están en esa categoría).' };
+      const total = list.reduce((s, m) => s + m.amount, 0);
+      return {
+        title: `Pasar ${list.length} ${a.tipo === 'gasto' ? 'gasto' : 'ingreso'}${list.length === 1 ? '' : 's'} a ${to.name}`,
+        lines: [`${fmtMoney(total)} en total`, ...list.slice(0, 5).map((m) => `${m.date} · ${fmtMoney(m.amount)} · ${m.category}${m.note ? ` · ${m.note}` : ''}`), list.length > 5 ? `y ${list.length - 5} más` : null].filter(Boolean),
+      };
+    }
+    case 'editar_categoria': {
+      if (!['gasto', 'ingreso', 'patrimonio'].includes(a.tipo)) return { error: 'tipo debe ser gasto, ingreso o patrimonio.' };
+      const nombre = String(a.nombre || '').trim().slice(0, 30);
+      if (!nombre) return { error: 'Falta el nombre.' };
+      const cats = categories(state, a.tipo);
+      const old = cats.find((c) => lc(c.name) === lc(nombre));
+      const what = { gasto: 'de gasto', ingreso: 'de ingreso', patrimonio: 'de patrimonio' }[a.tipo];
+      if (a.accion === 'crear') {
+        if (old) return { error: `Ya existe la categoría ${what} «${old.name}».` };
+        if (cats.length > CAT_MAX) return { error: `Como mucho ${CAT_MAX} categorías por tipo.` };
+        return { title: `Nueva categoría ${what}: «${nombre}»`, lines: [] };
+      }
+      if (!old) return { error: `No hay ninguna categoría ${what} «${nombre}». Categorías: ${cats.map((c) => c.name).join(', ')}.` };
+      if (old.name === OTHER) return { error: '«Otros» no se puede renombrar ni borrar.' };
+      const n = a.tipo === 'patrimonio'
+        ? (state.assets || []).filter((x) => x.kind === 'activo' && x.category === old.name).length
+        : (state.money || []).filter((x) => x.kind === a.tipo && x.category === old.name).length;
+      const count = n ? `${n} ${a.tipo === 'patrimonio' ? 'elemento' : 'movimiento'}${n === 1 ? '' : 's'}` : null;
+      if (a.accion === 'renombrar') {
+        const nuevo = String(a.nuevo_nombre || '').trim().slice(0, 30);
+        if (!nuevo) return { error: 'Falta nuevo_nombre.' };
+        const clash = cats.find((c) => lc(c.name) === lc(nuevo) && c !== old);
+        if (clash) return { error: `Ya existe «${clash.name}». Para juntarlas, usa recategorizar_movimientos y luego borra esta.` };
+        return { title: `Renombrar categoría «${old.name}» → «${nuevo}»`, lines: [count ? `${cap(count)} pasan al nombre nuevo` : null].filter(Boolean) };
+      }
+      if (a.accion === 'eliminar') return { title: `Borrar la categoría ${what} «${old.name}»`, lines: [count ? `${cap(count)} pasan a «Otros»` : 'No tiene nada dentro'] };
+      return { error: 'accion debe ser crear, renombrar o eliminar.' };
+    }
+    case 'eliminar_patrimonio': {
+      const x = findAsset(state, a.nombre);
+      if (!x) return { error: `No hay nada en el patrimonio llamado «${String(a.nombre ?? '').trim()}». Hay: ${(state.assets || []).map((y) => y.name).join(', ') || 'nada'}.` };
+      return { title: `Quitar «${x.name}» del patrimonio`, lines: [`${x.kind === 'deuda' ? 'Deuda' : x.category} · ${fmtMoney(x.value)}`] };
+    }
+    case 'editar_proyecto': {
+      const pr = resolveProject(state, a.proyecto);
+      if (pr.error || !pr.project) return { error: pr.error || 'Falta el proyecto.' };
+      const p = pr.project;
+      const lines = [];
+      if (a.nombre && a.nombre.trim() !== p.name) lines.push(`Nombre: «${a.nombre.trim().slice(0, 60)}»`);
+      if (a.objetivo !== undefined) {
+        const r = resolveGoal(state, a.objetivo);
+        lines.push(r.goalId === null ? 'Sin objetivo' : `Pasa al ${goalText(r)}`);
+      }
+      if (a.repo !== undefined) {
+        if (a.repo && !/^https?:\/\//.test(a.repo)) return { error: 'repo debe ser una URL que empiece por https://' };
+        lines.push(a.repo ? `Repositorio: ${a.repo}` : 'Sin repositorio');
+      }
+      if (typeof a.archivado === 'boolean' && a.archivado !== !!p.archived) lines.push(a.archivado ? 'Se archiva' : 'Se recupera');
+      if (!lines.length) return { error: 'No hay ningún cambio.' };
+      return { title: `Cambiar el proyecto «${p.name}»`, lines };
+    }
+    case 'editar_hito': {
+      const m = (state.milestones || []).find((x) => x.id === a.id);
+      if (!m) return { error: `No existe un hito con id ${a.id}.` };
+      const lines = [];
+      if (a.nombre && a.nombre.trim() !== m.name) lines.push(`Nombre: «${a.nombre.trim().slice(0, 80)}»`);
+      if (a.fecha !== undefined) {
+        if (a.fecha && !DATE.test(a.fecha)) return { error: 'fecha debe ser YYYY-MM-DD o cadena vacía.' };
+        lines.push(a.fecha ? `Para el ${longDate(a.fecha)}` : 'Sin fecha');
+      }
+      if (!lines.length) return { error: 'No hay ningún cambio.' };
+      return { title: `Cambiar el hito «${m.name}»`, lines };
+    }
+    case 'eliminar_hito': {
+      const m = (state.milestones || []).find((x) => x.id === a.id);
+      if (!m) return { error: `No existe un hito con id ${a.id}.` };
+      return { title: `Borrar el hito «${m.name}»`, lines: [] };
+    }
     case 'cambiar_ajustes': {
       const lines = [];
       if (a.tema) lines.push(`Tema ${a.tema === 'claro' ? 'claro' : 'oscuro'}`);
@@ -775,6 +1010,59 @@ export function apply(state, name, a = {}, today) {
       const category = a.tipo === 'deuda' ? 'Deudas' : matchCategory('patrimonio', a.categoria || old?.category, categories(state, 'patrimonio').map((c) => c.name));
       return { state: upsertAsset(state, { ...(old || { id: uid() }), name: String(a.nombre).trim().slice(0, 60), kind: a.tipo, category, value: v, updated: today }), msg: 'Patrimonio actualizado.' };
     }
+    case 'editar_movimiento': {
+      const m = state.money.find((x) => x.id === a.id);
+      const kind = a.tipo === 'gasto' || a.tipo === 'ingreso' ? a.tipo : m.kind;
+      const next = { ...m, kind };
+      if (a.categoria !== undefined) next.category = exactCategory(state, kind, a.categoria).name;
+      else if (kind !== m.kind) next.category = exactCategory(state, kind, m.category).name || OTHER;
+      if (a.importe !== undefined) next.amount = parseAmount(a.importe);
+      if (a.concepto !== undefined) next.note = String(a.concepto).trim().slice(0, 80);
+      if (a.fecha !== undefined) next.date = a.fecha;
+      if (a.proyecto !== undefined) next.projectId = resolveProject(state, a.proyecto).project?.id || null;
+      return { state: upsertMoney(state, next), msg: 'Movimiento cambiado.' };
+    }
+    case 'eliminar_movimiento':
+      return { state: deleteMoney(state, a.id), msg: 'Movimiento borrado.' };
+    case 'recategorizar_movimientos': {
+      const to = exactCategory(state, a.tipo, a.a).name;
+      const from = a.de !== undefined && String(a.de).trim() ? exactCategory(state, a.tipo, a.de).name : null;
+      const ids = new Set(filterMoney(state, { tipo: a.tipo, categoria: from, texto: a.concepto, desde: a.desde, hasta: a.hasta }).map((m) => m.id));
+      return { state: { ...state, money: state.money.map((m) => (ids.has(m.id) ? { ...m, category: to } : m)) }, msg: `${ids.size} movimiento${ids.size === 1 ? '' : 's'} en ${to}.` };
+    }
+    case 'editar_categoria': {
+      const cats = categories(state, a.tipo);
+      const nombre = String(a.nombre).trim().slice(0, 30);
+      let rows = cats.map((c) => ({ name: c.name, color: c.color, old: c.name }));
+      if (a.accion === 'crear') {
+        const i = rows.findIndex((r) => r.name === OTHER);
+        rows.splice(i < 0 ? rows.length : i, 0, { name: nombre, color: null, old: null });
+      } else if (a.accion === 'renombrar') {
+        rows = rows.map((r) => (lc(r.name) === lc(nombre) ? { ...r, name: String(a.nuevo_nombre).trim().slice(0, 30) } : r));
+      } else rows = rows.filter((r) => lc(r.name) !== lc(nombre));
+      return { state: setCategories(state, a.tipo, rows), msg: { crear: 'Categoría creada.', renombrar: 'Categoría renombrada.', eliminar: 'Categoría borrada.' }[a.accion] };
+    }
+    case 'eliminar_patrimonio':
+      return { state: deleteAsset(state, findAsset(state, a.nombre).id), msg: 'Quitado del patrimonio.' };
+    case 'editar_proyecto': {
+      const old = resolveProject(state, a.proyecto).project;
+      let next = state;
+      const p = { ...old, links: { ...(old.links || {}) } };
+      if (a.nombre && a.nombre.trim()) p.name = a.nombre.trim().slice(0, 60);
+      if (a.objetivo !== undefined) { const g = withGoal(next, a.objetivo); next = g.state; p.goalId = g.goalId ?? null; }
+      if (a.repo !== undefined) { if (a.repo) p.links.repo = a.repo; else delete p.links.repo; }
+      if (typeof a.archivado === 'boolean') p.archived = a.archivado;
+      return { state: upsertProject(next, p), msg: 'Proyecto cambiado.' };
+    }
+    case 'editar_hito': {
+      const m = state.milestones.find((x) => x.id === a.id);
+      const next = { ...m };
+      if (a.nombre && a.nombre.trim()) next.name = a.nombre.trim().slice(0, 80);
+      if (a.fecha !== undefined) next.date = a.fecha || null;
+      return { state: upsertMilestone(state, next), msg: 'Hito cambiado.' };
+    }
+    case 'eliminar_hito':
+      return { state: deleteMilestone(state, a.id), msg: 'Hito borrado.' };
     case 'cambiar_ajustes': {
       const s = { ...state.settings };
       if (a.tema) s.theme = a.tema === 'claro' ? 'light' : 'dark';
@@ -817,13 +1105,15 @@ export function historyForModel(chat, limit = 30) {
  * Las de lectura se ejecutan; las que cambian algo se convierten en propuestas.
  * Devuelve { text, proposals: [{ id, tool, args, title, lines, status }] }.
  */
-export async function runAgent({ provider, key, model, state, today, chat, signal, maxSteps = 6, mode = 'todo', applyNow = null, memory = null, context = 'minimo' }) {
+export async function runAgent({ provider, key, model, state, today, chat, signal, maxSteps = 6, mode = 'todo', applyNow = null, memory = null, context = 'minimo', allow = null, modules = '' }) {
   const ad = adapters[provider];
   const getState = typeof state === 'function' ? state : () => state;
   // memory = { block: texto de la memoria, remember(texto), forget(id) }; sin ella, no hay herramientas de memoria.
-  const tools = [...TOOLS, ...READ_TOOLS, ...(memory ? MEMORY_TOOLS : [])];
+  // allow(nombre) deja fuera las herramientas de los módulos apagados.
+  const tools = [...TOOLS, ...READ_TOOLS, ...(memory ? MEMORY_TOOLS : [])].filter((t) => !allow || allow(t.name));
+  const names = new Set(tools.map((t) => t.name));
   const conv = ad.start(
-    systemPrompt(getState(), today, applyNow ? mode : 'todo', chat, memory ? (memory.block || true) : null, context),
+    systemPrompt(getState(), today, applyNow ? mode : 'todo', chat, memory ? (memory.block || true) : null, context, modules),
     historyForModel(chat, context === 'completo' ? 30 : 20),
   );
   const memories = [];
@@ -861,11 +1151,13 @@ export async function runAgent({ provider, key, model, state, today, chat, signa
         return { ...c, result: { error: 'Ya hiciste esta misma llamada y tienes su resultado. No la repitas: responde ya a la persona con texto.' } };
       }
       seen.add(sig);
+      if (!names.has(c.name)) return { ...c, result: { error: `La herramienta ${c.name} no está disponible (su módulo está apagado o no existe).` } };
       const cur = getState();
       if (c.name === 'leer_dias') return { ...c, result: readDays(cur, c.args.desde, c.args.hasta, today) };
       if (c.name === 'leer_progreso') return { ...c, result: readProgress(cur, c.args || {}, today) };
       if (c.name === 'leer_tarea') return { ...c, result: readItem(cur, c.args?.id, today) };
       if (c.name === 'leer_finanzas') return { ...c, result: readMoney(cur, c.args?.mes, today) };
+      if (c.name === 'buscar_movimientos') return { ...c, result: searchMoney(cur, c.args || {}) };
       if (memory && c.name === 'recordar') {
         const r = memory.remember(c.args?.texto);
         if (r?.error) return { ...c, result: { error: r.error } };

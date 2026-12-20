@@ -6,6 +6,7 @@ const runAgent = runAgentJs as (opts: any) => Promise<any>;
 import { addUsage, currentPick, loadAi, saveAi } from '../../../js/ai-keys.js';
 import { addMemory, memoryBlock, removeMemory } from '../../../js/ai-sessions.js';
 import { v2from } from '../core/legacy';
+import { allModules, moduleForTool } from '../core/registry';
 import { toV1, uid } from '../core/state';
 import type { Store } from '../core/store';
 import type { StateV2 } from '../core/types';
@@ -63,6 +64,9 @@ export class AiStore {
         provider: k.provider, key: k.key, model: pick.model, state: () => toV1(store.state), today, chat: this.data.chat, signal: controller.signal,
         mode: settings.aiConfirm || 'importantes',
         context: settings.aiContext || 'minimo',
+        // Solo las herramientas de los módulos encendidos (las del núcleo, siempre).
+        allow: (name: string) => { const m = moduleForTool(name); return !m || store.state.core.enabled.includes(m.id); },
+        modules: allModules().filter((m) => store.state.core.enabled.includes(m.id)).map((m) => m.name).join(', '),
         applyNow: (p: Proposal) => {
           const r = applyTool(store, p, today);
           return r.ok ? { ok: true } : { error: r.error };

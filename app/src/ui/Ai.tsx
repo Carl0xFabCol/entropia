@@ -13,7 +13,32 @@ import { applyTool, undoTool, type AiStore, type ChatMsg, type Proposal } from '
 import { Icon, ICONS } from './Icon';
 import { Sheet } from './Sheet';
 
-const SUGGESTIONS = ['¿Cuánto llevo gastado este mes?', 'Planifica mi día', 'Resumen de la semana'];
+const SUGGESTIONS = ['¿Cuánto llevo gastado este mes?', 'Planifica mi día', 'Resumen de la semana', 'Ordena mis gastos por categoría'];
+
+/**
+ * En el móvil, el chat ocupa solo la parte visible de la pantalla: al abrir el teclado
+ * se encoge en vez de empujar la página, y la página de debajo no se desplaza.
+ */
+function fitViewport(): () => void {
+  const root = document.documentElement;
+  const vv = window.visualViewport;
+  root.classList.add('fijo');
+  const fit = () => {
+    if (!vv) return;
+    root.style.setProperty('--vv-h', `${vv.height}px`);
+    root.style.setProperty('--vv-top', `${vv.offsetTop}px`);
+  };
+  fit();
+  vv?.addEventListener('resize', fit);
+  vv?.addEventListener('scroll', fit);
+  return () => {
+    vv?.removeEventListener('resize', fit);
+    vv?.removeEventListener('scroll', fit);
+    root.classList.remove('fijo');
+    root.style.removeProperty('--vv-h');
+    root.style.removeProperty('--vv-top');
+  };
+}
 
 /** Markdown mínimo y seguro: párrafos, listas, negrita, cursiva y código. Sin HTML del modelo. */
 function Md({ text }: { text: string }) {
@@ -75,9 +100,14 @@ export function AiScreen({ store, ai, today, onDone }: { store: Store; ai: AiSto
   const [sheet, setSheet] = useState<null | 'models' | 'keys' | 'history'>(null);
   const [rec, setRec] = useState<any>(null);
   const [voiceMsg, setVoiceMsg] = useState('');
-  const end = useRef<HTMLDivElement>(null);
+  const chat = useRef<HTMLDivElement>(null);
+  const input = useRef<HTMLTextAreaElement>(null);
   useEffect(() => ai.subscribe(() => force((n) => n + 1)), [ai]);
-  useEffect(() => { end.current?.scrollIntoView({ block: 'end' }); }, [ai.data.chat.length, ai.busy]);
+  useEffect(() => { const c = chat.current; if (c) c.scrollTop = c.scrollHeight; }, [ai.data.chat.length, ai.busy]);
+  const hasKeys = ai.data.keys.length > 0;
+  useEffect(() => (hasKeys ? fitViewport() : undefined), [hasKeys]);
+  // El cuadro de texto crece con lo escrito hasta su altura máxima.
+  useEffect(() => { const t = input.current; if (t) { t.style.height = 'auto'; t.style.height = `${t.scrollHeight}px`; } }, [draft]);
   const d = ai.data;
   const pick = currentPick(d);
   const key = pick && d.keys.find((k: any) => k.id === pick.keyId);
@@ -123,7 +153,7 @@ export function AiScreen({ store, ai, today, onDone }: { store: Store; ai: AiSto
         <button class="btn" onClick={() => { ai.stop(); ai.set(archiveCurrent(d)); }} disabled={!d.chat.length}>Nueva</button>
       </div>
 
-      <div class="chat" aria-live="polite">
+      <div class="chat" ref={chat} aria-live="polite">
         {d.chat.length === 0 && <p class="muted">Pide o apunta lo que quieras: «me he gastado 12,50 en la cena», «marca agua como hecha», «¿cómo voy esta semana?».</p>}
         {d.chat.map((m: ChatMsg) => (
           <div class={`msg ${m.role}`}>
@@ -134,7 +164,6 @@ export function AiScreen({ store, ai, today, onDone }: { store: Store; ai: AiSto
           </div>
         ))}
         {ai.busy && <div class="msg assistant"><p class="muted">Pensando… <button class="btn" onClick={() => ai.stop()}>Parar</button></p></div>}
-        <div ref={end} />
       </div>
 
       {!d.chat.length && (
@@ -144,7 +173,7 @@ export function AiScreen({ store, ai, today, onDone }: { store: Store; ai: AiSto
 
       <form class="aiinput" onSubmit={(e) => { e.preventDefault(); send(draft); }}>
         <label class="sr" for="ai-in">Mensaje</label>
-        <textarea id="ai-in" rows={1} placeholder="Escribe o usa el micro…" value={draft} disabled={ai.busy}
+        <textarea id="ai-in" ref={input} rows={1} placeholder="Escribe o usa el micro…" value={draft} disabled={ai.busy}
           onInput={(e) => setDraft(e.currentTarget.value)}
           onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(draft); } }} />
         {draft.trim()
