@@ -7,14 +7,11 @@ const SHELL = [
   'manifest.webmanifest',
   'css/app.css',
   'js/app.js',
+  'js/chat.js',
   'js/dates.js',
-  'js/logic.js',
-  'js/activity.js',
   'js/store.js',
-  'js/desde-v2.js',
   'js/icons.js',
   'js/reminders.js',
-  'js/backup.js',
   'js/ai-keys.js',
   'js/ai-providers.js',
   'js/ai-agent.js',
@@ -22,15 +19,6 @@ const SHELL = [
   'js/ai-models.js',
   'js/ai-sessions.js',
   'js/provider-icons.js',
-  'js/money.js',
-  'js/export-md.js',
-  'js/vault.js',
-  'js/bridge.js',
-  'js/github.js',
-  'js/remote.js',
-  'js/account.js',
-  'js/config.js',
-  'js/panel.js',
   'css/learn.css',
   'js/learn/engine.js',
   'js/learn/rng.js',
@@ -97,7 +85,7 @@ self.addEventListener('notificationclick', (e) => {
   e.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((list) => {
       const open = list.find((c) => 'focus' in c);
-      return open ? open.focus() : self.clients.openWindow('./#hoy');
+      return open ? open.focus() : self.clients.openWindow('./#aprender');
     }),
   );
 });

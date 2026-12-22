@@ -32,10 +32,6 @@ export function weekday(key) {
   return (fromKey(key).getDay() + 6) % 7;
 }
 
-export function daysInMonth(year, month) {
-  return new Date(year, month + 1, 0).getDate();
-}
-
 export function capitalize(s) {
   return s.charAt(0).toUpperCase() + s.slice(1);
 }

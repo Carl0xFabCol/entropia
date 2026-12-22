@@ -1,23 +1,15 @@
-// Recordatorio diario y aviso de cierre del día.
+// Recordatorio diario para aprender.
 // Una PWA sin servidor solo puede avisar mientras el navegador mantiene viva la app
-// (abierta o en segundo plano reciente). Los avisos con la app cerrada del todo
-// necesitan notificaciones push con servidor, que quedan para cuando haya cuenta.
+// (abierta o en segundo plano reciente).
 
-const timers = [];
-const SENT_KEY = 'entropia:avisos';
+let timer = null;
+const SENT_KEY = 'entropia:aviso';
 
-export function supported() {
-  return 'Notification' in globalThis;
-}
-
-export function permission() {
-  return supported() ? Notification.permission : 'unsupported';
-}
+export const permission = () => ('Notification' in globalThis ? Notification.permission : 'unsupported');
 
 export async function askPermission() {
-  if (!supported()) return 'unsupported';
-  if (Notification.permission === 'default') return Notification.requestPermission();
-  return Notification.permission;
+  if (permission() === 'default') return Notification.requestPermission();
+  return permission();
 }
 
 function msUntil(hhmm, now = new Date()) {
@@ -27,15 +19,8 @@ function msUntil(hhmm, now = new Date()) {
   return at - now;
 }
 
-function alreadySent(kind, day) {
-  try { return JSON.parse(localStorage.getItem(SENT_KEY) || '{}')[kind] === day; } catch { return false; }
-}
-
-function markSent(kind, day) {
-  let sent = {};
-  try { sent = JSON.parse(localStorage.getItem(SENT_KEY) || '{}'); } catch { /* vacío */ }
-  sent[kind] = day;
-  localStorage.setItem(SENT_KEY, JSON.stringify(sent));
+function lastSent() {
+  try { return localStorage.getItem(SENT_KEY); } catch { return null; }
 }
 
 async function notify(title, body) {
@@ -47,28 +32,16 @@ async function notify(title, body) {
   return new Notification(title, opts);
 }
 
-/**
- * Programa los avisos de hoy. `getDay()` devuelve { key, total, complete } del día actual
- * en el momento de avisar, para no avisar si ya está todo hecho.
- */
-export function schedule(settings, getDay) {
-  timers.splice(0).forEach(clearTimeout);
-  if (permission() !== 'granted') return;
-  const plan = [
-    ['diario', settings.reminder, (d) => d.total > d.complete,
-      (d) => `Hoy: ${d.complete} de ${d.total}. Tu casilla te espera.`],
-    ['cierre', settings.closeReminder, (d) => d.total > d.complete,
-      (d) => { const left = d.total - d.complete; return `Te ${left === 1 ? 'queda 1 tarea' : `quedan ${left} tareas`} para cerrar el día.`; }],
-  ];
-  for (const [kind, time, should, text] of plan) {
-    if (!time) continue;
-    const fire = () => {
-      const d = getDay();
-      if (alreadySent(kind, d.key) || !should(d)) return;
-      markSent(kind, d.key);
-      notify('Entropía', text(d));
-    };
-    const ms = msUntil(time);
-    if (ms > 0) timers.push(setTimeout(fire, ms));
-  }
+/** Programa el aviso de hoy. `getDay()` devuelve { key, done } en el momento de avisar: si ya has aprendido, no molesta. */
+export function schedule(time, getDay) {
+  clearTimeout(timer);
+  if (!time || permission() !== 'granted') return;
+  const ms = msUntil(time);
+  if (ms <= 0) return;
+  timer = setTimeout(() => {
+    const d = getDay();
+    if (d.done || lastSent() === d.key) return;
+    try { localStorage.setItem(SENT_KEY, d.key); } catch { /* sin espacio */ }
+    notify('Entropía', 'Un concepto o 3 problemas encienden la casilla de hoy.');
+  }, ms);
 }

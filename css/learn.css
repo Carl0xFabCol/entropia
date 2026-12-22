@@ -23,12 +23,7 @@
 .btn.big.ghost { color: var(--muted); }
 a.btn { text-decoration: none; color: var(--text); } a.btn.primary { color: #0E0D0C; }
 
-/* ——— Cabecera de Mi día ——— */
-.subnav { position: fixed; z-index: 6; left: 0; right: 0; bottom: calc(var(--nav-h) + env(safe-area-inset-bottom)); display: flex; justify-content: center; gap: 4px; padding: 7px 16px; background: color-mix(in srgb, var(--bg) 92%, transparent); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); border-top: 1px solid var(--line); }
-.subnav a { padding: 8px 14px; border-radius: 10px; font-size: 13px; font-weight: 500; color: var(--muted); text-decoration: none; }
-.subnav a[aria-current='page'] { background: var(--surface-2); color: var(--text); }
-#app:has(.subnav) .screen { padding-bottom: calc(var(--nav-h) + 146px + env(safe-area-inset-bottom)); }
-#app:has(.subnav) .fab { bottom: calc(var(--nav-h) + 68px + env(safe-area-inset-bottom)); }
+/* ——— Navegación ——— */
 nav.tabs .kelvin { margin: -2px; }
 :root[data-theme='light'] nav.tabs a[aria-current='page'] { color: var(--amber-ink); }
 
@@ -122,11 +117,6 @@ nav.tabs .kelvin { margin: -2px; }
 .mine-row .cell { width: 18px; height: 18px; border-radius: 5px; }
 .mine-row .icon-btn { border: 0; background: none; }
 
-.hello-card { display: flex; flex-direction: column; align-items: center; text-align: center; gap: 14px; padding: 26px 0; }
-.hello-card h2 { margin: 0; font-family: var(--display); font-size: 27px; line-height: 1.15; letter-spacing: -0.02em; text-wrap: balance; }
-.hello-card p { margin: 0 0 8px; color: var(--muted); max-width: 40ch; }
-.hello-card .btn { width: 100%; }
-
 /* ——— Kelvin ——— */
 .kelvin { flex-shrink: 0; overflow: visible; }
 .kelvin .k-body { fill: #FFC24A; } .kelvin .k-shine { fill: #FFE1A3; } .kelvin .k-glow { fill: #FFC24A; opacity: 0.28; filter: blur(6px); }
@@ -179,7 +169,7 @@ a.stat { color: var(--text); text-decoration: none; } .stat .v.tcol { font-size:
 .medals { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 18px 14px; }
 .medal { display: flex; flex-direction: column; gap: 2px; color: var(--muted); } .medal span { width: 46px; height: 46px; border-radius: 13px; display: inline-flex; align-items: center; justify-content: center; border: 1.5px dashed var(--line-2); margin-bottom: 6px; } .medal svg { width: 24px; height: 24px; } .medal b { font-size: 14px; } .medal small { font-size: 12px; }
 .medal.on { color: var(--text); } .medal.on span { border: 0; background: var(--amber); color: #0E0D0C; } .medal.on small { color: var(--muted); }
-.me-links { display: flex; flex-direction: column; } .me-link { display: flex; align-items: center; gap: 14px; min-height: 58px; border-top: 1px solid var(--line); color: var(--text); text-decoration: none; } .me-link:first-child { border-top: 0; } .me-link > svg { width: 21px; height: 21px; color: var(--muted); } .me-link b { display: block; font-size: 15px; font-weight: 600; } .me-link small { color: var(--muted); font-size: 13px; }
+
 .card .seg button { min-width: 44px; }
 
 /* ——— Bienvenida ——— */

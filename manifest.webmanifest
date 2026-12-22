@@ -10,7 +10,7 @@
   "orientation": "portrait",
   "background_color": "#0E0D0C",
   "theme_color": "#0E0D0C",
-  "categories": ["education", "productivity"],
+  "categories": ["education"],
   "icons": [
     { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png" },
     { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png" },
@@ -19,7 +19,6 @@
   ],
   "shortcuts": [
     { "name": "Puzle del día", "url": "./#puzle" },
-    { "name": "Mis hábitos", "url": "./#hoy" },
-    { "name": "Mapa del año", "url": "./#mapa" }
+    { "name": "Kelvin", "url": "./#ia" }
   ]
 }

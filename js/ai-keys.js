@@ -1,6 +1,5 @@
 // Modo IA: proveedores, detección de claves y lo que se guarda en este dispositivo.
-// Las claves y la conversación van en una clave de localStorage aparte de los datos de la app,
-// así nunca salen en una copia de seguridad ni en el CSV.
+// Las claves y la conversación van en una clave de localStorage aparte de lo aprendido.
 
 export const PROVIDERS = {
   openrouter: { name: 'OpenRouter', hint: 'sk-or-…', site: 'https://openrouter.ai/keys' },
@@ -107,10 +106,6 @@ export function saveAi(ai, storage = globalThis.localStorage) {
       sessions = sessions.slice(0, Math.floor(sessions.length / 2));
     }
   }
-}
-
-export function clearAi(storage = globalThis.localStorage) {
-  try { storage.removeItem(KEY); } catch { /* nada */ }
 }
 
 /** Modelo elegido; si ya no existe (clave borrada), el primero disponible. */

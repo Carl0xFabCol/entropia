@@ -1,6 +1,8 @@
 // Texto con formato mínimo: **negrita**, *cursiva*, `código`, listas y párrafos.
 export const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 
+export const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+
 export const inline = (t) => esc(t)
   .replace(/`([^`]+)`/g, '<code>$1</code>')
   .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')

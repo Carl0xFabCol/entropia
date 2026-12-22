@@ -146,7 +146,7 @@ export async function createLesson({ k, model, topic, level = '', signal, ad = a
 }
 
 const SAFE = ['info', 'pick', 'multi', 'num', 'order', 'match', 'sort', 'fill'];
-/** Una lección guardada puede venir de una copia ajena: solo tipos sencillos, sin figuras y bien formada. */
+/** De una lección guardada solo se aceptan tipos sencillos, sin figuras y bien formados. */
 export function safeSteps(steps) {
   return (Array.isArray(steps) ? steps : []).filter((x) => x && SAFE.includes(x.t)).map(({ fig, ...x }) => (x.opts ? { ...x, opts: list(x.opts, 12, 200) } : x))
     .filter((x) => { try { return !problemsIn(x).length; } catch { return false; } });

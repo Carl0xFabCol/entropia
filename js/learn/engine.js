@@ -1,6 +1,6 @@
 // Progreso de aprendizaje: XP, racha, cargas, ligas, repaso espaciado y qué toca ahora.
 // Sin DOM. Todo lo que se puede deducir (racha, cargas, liga) se calcula, no se guarda:
-// así juntar dos dispositivos es unir días y quedarse con el mayor.
+// así no puede quedarse desfasado.
 import { addDays, weekday, range } from '../dates.js';
 
 export const STREAK_PROBLEMS = 3; // 3 problemas o 1 concepto mantienen la racha
@@ -65,31 +65,6 @@ export function normalizeLearn(raw) {
 }
 
 export const learnOf = (state) => state.learn || emptyLearn();
-export const hasLearn = (state) => { const l = learnOf(state); return !!l.start || Object.keys(l.xp).length > 0 || Object.keys(l.done).length > 0; };
-
-/** Une el progreso de dos dispositivos. Repetirlo no cambia nada (es idempotente). */
-export function mergeLearn(mine, theirs) {
-  const a = normalizeLearn(mine); const b = normalizeLearn(theirs);
-  const join = (x, y, fn) => { const out = { ...y }; for (const [k, v] of Object.entries(x)) out[k] = k in y ? fn(v, y[k]) : v; return out; };
-  const maxes = (x, y) => join(x, y, (m, n) => Math.max(m, n));
-  const rec = (x, y) => ({ at: x.at < y.at ? x.at : y.at, best: Math.max(x.best, y.best), n: Math.max(x.n, y.n), ...(x.test && y.test ? { test: true } : {}) });
-  const custom = new Map(b.custom.map((l) => [l.id, l]));
-  for (const l of a.custom) custom.set(l.id, l);
-  return normalizeLearn({
-    start: a.start && b.start ? (a.start < b.start ? a.start : b.start) : a.start || b.start,
-    prof: { ...b.prof, ...a.prof },
-    cur: a.cur || b.cur,
-    enrolled: join(a.enrolled, b.enrolled, (x, y) => (x < y ? x : y)),
-    done: join(a.done, b.done, rec), prac: join(a.prac, b.prac, rec), checks: join(a.checks, b.checks, rec),
-    xp: join(a.xp, b.xp, maxes),
-    days: join(a.days, b.days, maxes),
-    review: join(a.review, b.review, (x, y) => (x.at >= y.at ? x : y)),
-    arcade: join(a.arcade, b.arcade, (x, y) => ({ best: Math.max(x.best, y.best), n: Math.max(x.n, y.n), at: (x.at || '') > (y.at || '') ? x.at : y.at })),
-    puzzles: { ...b.puzzles, ...a.puzzles },
-    custom: [...custom.values()],
-    prefs: { ...b.prefs, ...a.prefs },
-  });
-}
 
 // ——— XP ———
 const sum = (o) => Object.values(o || {}).reduce((n, v) => n + v, 0);
@@ -117,10 +92,10 @@ export const activeDay = (l, day) => { const d = l.days[day]; return !!d && (d.c
 
 /**
  * Recorre los días desde el primero. Cada día activo suma uno; cada 5 activos seguidos dan una carga
- * (máximo 2). Un día perdido gasta una carga y, si no hay, la racha vuelve a cero. Las vacaciones no
- * gastan cargas ni suman. Hoy, si aún no has aprendido, no cuenta como perdido.
+ * (máximo 2). Un día perdido gasta una carga y, si no hay, la racha vuelve a cero. Hoy, si aún
+ * no has aprendido, no cuenta como perdido.
  */
-export function streakInfo(l, today, onBreak = () => false) {
+export function streakInfo(l, today) {
   const active = Object.keys(l.days).filter((k) => k <= today && activeDay(l, k)).sort();
   const out = { count: 0, best: 0, charges: 1, todayDone: activeDay(l, today), saved: new Set(), next: CHARGE_EVERY, total: active.length };
   if (!active.length) return out;
@@ -131,8 +106,6 @@ export function streakInfo(l, today, onBreak = () => false) {
       since++;
       if (since % CHARGE_EVERY === 0) out.charges = Math.min(CHARGE_MAX, out.charges + 1);
       out.best = Math.max(out.best, out.count);
-    } else if (onBreak(k)) {
-      out.saved.add(k);
     } else if (k === today) {
       break;
     } else if (out.count && out.charges > 0) {
@@ -188,7 +161,6 @@ export function reviewResult(l, id, ok, day) {
 }
 export const dueReviews = (l, today) => Object.entries(l.review).filter(([, r]) => r.due <= today)
   .sort((a, b) => a[1].box - b[1].box || a[1].due.localeCompare(b[1].due)).map(([id]) => id);
-export const mistakes = (l) => Object.entries(l.review).filter(([, r]) => r.box === 0).map(([id]) => id);
 
 // ——— Terminar cosas ———
 const keep = (old, day, score) => ({ at: old?.at || day, best: Math.max(old?.best || 0, score), n: (old?.n || 0) + 1 });

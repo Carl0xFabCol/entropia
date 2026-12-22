@@ -1,13 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { detectProvider, maskKey, currentPick, preferredModel, loadAi, saveAi } from '../js/ai-keys.js';
-import { describe as describeProp, apply, buildContext, readDays, historyForModel, TOOLS, READ_TOOLS, runAgent } from '../js/ai-agent.js';
-import { emptyState, upsertItem, isPausedNow } from '../js/store.js';
-import { dayStats } from '../js/logic.js';
+import { historyForModel, runAgent, systemPrompt, MEMORY_TOOLS } from '../js/ai-agent.js';
 
 const TODAY = '2026-12-17';
-const habit = (o = {}) => ({ id: 'h1', kind: 'habit', name: 'Leer', goalId: null, days: [0, 1, 2, 3, 4, 5, 6],
-  schedule: [{ from: '2026-12-01', days: [0, 1, 2, 3, 4, 5, 6] }], start: '2026-12-01', end: null, pauses: [], target: null, unit: '', ...o });
+const ask = (o) => runAgent({ key: 'k', model: 'm', today: TODAY, chat: [{ role: 'user', text: 'hola' }], ...o });
+const memory = () => ({ block: '', remember: (text) => ({ item: { id: 'm1', text } }), forget: (id) => ({ item: { id, text: 'x' } }) });
 
 test('detecta el proveedor por la clave', () => {
   assert.equal(detectProvider('sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123'), 'anthropic');
@@ -33,66 +31,11 @@ test('las claves se guardan aparte y el modelo elegido sobrevive a borrar claves
   const storage = { getItem: (k) => mem.get(k) ?? null, setItem: (k, v) => mem.set(k, v) };
   const ai = { keys: [{ id: 'k1', provider: 'openrouter', key: 'sk-or-v1-x', models: [{ id: 'openai/gpt-5-mini' }, { id: 'anthropic/claude-sonnet-4.5' }] }], pick: { keyId: 'zz', model: 'nada' }, chat: [] };
   saveAi(ai, storage);
-  assert.ok(!mem.has('entropia:v1'));
+  assert.deepEqual([...mem.keys()], ['entropia:ia']);
   const back = loadAi(storage);
   assert.equal(back.keys.length, 1);
   assert.deepEqual(currentPick(back), { keyId: 'k1', model: 'anthropic/claude-sonnet-4.5' });
   assert.equal(preferredModel('google', [{ id: 'gemini-2.5-pro' }, { id: 'gemini-2.5-flash' }]), 'gemini-2.5-flash');
-});
-
-test('propuestas: validación y aplicación', () => {
-  let s = upsertItem(emptyState(), habit());
-  assert.ok(describeProp(s, 'crear_habito', { nombre: 'Correr', dias: [] }, TODAY).error);
-  assert.ok(describeProp(s, 'editar_tarea', { id: 'nope', nombre: 'x' }, TODAY).error);
-  const d = describeProp(s, 'crear_habito', { nombre: 'Correr', dias: [0, 2, 4], objetivo: 'Salud' }, TODAY);
-  assert.equal(d.title, 'Nuevo hábito «Correr»');
-  assert.ok(d.lines.some((l) => l.includes('Objetivo nuevo «Salud»')));
-
-  let r = apply(s, 'crear_habito', { nombre: 'Correr', dias: [4, 0, 2, 2], objetivo: 'Salud' }, TODAY);
-  s = r.state;
-  const run = s.items.find((i) => i.name === 'Correr');
-  assert.deepEqual(run.days, [0, 2, 4]);
-  assert.equal(s.goals.length, 1);
-  assert.equal(run.goalId, s.goals[0].id);
-  // Crear el objetivo después no lo duplica.
-  s = apply(s, 'crear_objetivo', { nombre: 'salud', color: 'rosa' }, TODAY).state;
-  assert.equal(s.goals.length, 1);
-  assert.equal(s.goals[0].color, 'rosa');
-
-  // Cambiar días no repinta el pasado.
-  s = apply(s, 'editar_tarea', { id: 'h1', dias: [5, 6] }, TODAY).state;
-  const h = s.items.find((i) => i.id === 'h1');
-  assert.deepEqual(h.schedule.at(-1), { from: TODAY, days: [5, 6] });
-  assert.equal(dayStats(s, '2026-12-16', TODAY).total, 1);
-
-  s = apply(s, 'pausar_habito', { id: 'h1', hasta: '2026-12-31' }, TODAY).state;
-  assert.ok(isPausedNow(s.items.find((i) => i.id === 'h1'), TODAY));
-  assert.ok(apply(s, 'pausar_habito', { id: 'h1' }, TODAY).error);
-
-  r = apply(s, 'marcar_tarea', { id: run.id, dia: 'hoy', valor: 1 }, TODAY); // jueves: no toca correr
-  assert.ok(r.error);
-  assert.ok(apply(s, 'marcar_tarea', { id: run.id, dia: 'ayer', valor: 1 }, TODAY).error); // se creó hoy
-  const fresh = upsertItem(emptyState(), habit({ target: 8, unit: 'vasos' }));
-  r = apply(fresh, 'marcar_tarea', { id: 'h1', dia: 'ayer', valor: 5 }, TODAY);
-  assert.equal(r.state.logs['2026-12-16'].h1, 5);
-
-  assert.ok(apply(s, 'programar_vacaciones', { desde: '2026-01-01' }, TODAY).error);
-  s = apply(s, 'programar_vacaciones', { desde: '2026-12-24', hasta: '2026-12-31' }, TODAY).state;
-  assert.equal(s.breaks.length, 1);
-  assert.ok(apply(s, 'cambiar_ajustes', { recordatorio: '25:00' }, TODAY).error);
-  s = apply(s, 'cambiar_ajustes', { tema: 'claro', recordatorio: '21:30' }, TODAY).state;
-  assert.equal(s.settings.theme, 'light');
-  assert.equal(s.settings.reminder, '21:30');
-});
-
-test('contexto y lectura de días', () => {
-  let s = upsertItem(emptyState(), habit());
-  s = { ...s, logs: { '2026-12-16': { h1: true } }, notes: { '2026-12-16': 'Buen día' } };
-  const ctx = buildContext(s, TODAY);
-  assert.ok(ctx.includes('id=h1'));
-  assert.ok(ctx.includes('2026-12-16 (miércoles): 100 % · Leer ✓ · nota: «Buen día»'));
-  assert.equal(readDays(s, '2026-12-15', '2026-12-16', TODAY).dias.length, 2);
-  assert.ok(readDays(s, '2020-01-01', '2026-12-16', TODAY).error);
 });
 
 test('historial en texto, alternando y empezando por la persona', () => {
@@ -100,7 +43,8 @@ test('historial en texto, alternando y empezando por la persona', () => {
     { role: 'assistant', text: 'hola' },
     { role: 'user', text: 'a' },
     { role: 'user', text: 'b' },
-    { role: 'assistant', text: 'vale', proposals: [{ title: 'Nuevo hábito «X»', status: 'applied' }] },
+    { role: 'assistant', text: 'vale' },
+    { role: 'assistant', text: '', proposals: [{ title: 'de una versión anterior' }] },
     { role: 'error', text: 'falló' },
   ]);
   assert.deepEqual(h.map((m) => m.role), ['user', 'assistant']);
@@ -108,29 +52,19 @@ test('historial en texto, alternando y empezando por la persona', () => {
   assert.equal(h[1].text, 'vale');
 });
 
-test('el agente convierte las llamadas en propuestas (con un proveedor simulado)', async () => {
-  const s = upsertItem(emptyState(), habit());
-  const replies = [
-    { choices: [{ message: { content: '', tool_calls: [
-      { id: 'c1', type: 'function', function: { name: 'leer_dias', arguments: '{"desde":"2026-12-10","hasta":"2026-12-16"}' } },
-      { id: 'c2', type: 'function', function: { name: 'crear_habito', arguments: '{"nombre":"Meditar","dias":[0,1,2,3,4]}' } },
-      { id: 'c3', type: 'function', function: { name: 'pausar_habito', arguments: '{"id":"nope"}' } },
-    ] } }] },
-    { choices: [{ message: { content: 'Te propongo meditar entre semana.' } }] },
-  ];
+test('sin memoria no se envían herramientas, y el prompt lleva el progreso y los cursos', async () => {
   const sent = [];
-  globalThis.fetch = async (url, opts) => {
-    sent.push(JSON.parse(opts.body));
-    return { ok: true, status: 200, json: async () => replies.shift() };
-  };
-  const out = await runAgent({ provider: 'openrouter', key: 'k', model: 'm', state: s, today: TODAY, chat: [{ role: 'user', text: 'hola' }] });
-  assert.equal(out.text, 'Te propongo meditar entre semana.');
-  assert.equal(out.proposals.length, 1);
-  assert.equal(out.proposals[0].tool, 'crear_habito');
-  const toolMsgs = sent[1].messages.filter((m) => m.role === 'tool');
-  assert.equal(toolMsgs.length, 3);
-  assert.ok(toolMsgs[2].content.includes('error'));
-  assert.equal(sent[0].tools.length, TOOLS.length + READ_TOOLS.length);
+  globalThis.fetch = async (url, opts) => { sent.push(JSON.parse(opts.body)); return { ok: true, status: 200, json: async () => ({ choices: [{ message: { content: 'Hola.' } }] }) }; };
+  const out = await ask({ provider: 'openrouter', progress: 'Aprendizaje: racha 4 días.', courses: ['Álgebra visual'] });
+  assert.equal(out.text, 'Hola.');
+  assert.equal('tools' in sent[0], false);
+  assert.match(sent[0].messages[0].content, /racha 4 días/);
+  assert.match(sent[0].messages[0].content, /Álgebra visual/);
+});
+
+test('el chat ya no sabe nada de hábitos, proyectos ni finanzas', () => {
+  const p = systemPrompt({ today: TODAY, progress: 'x', courses: ['a'], memory: true }) + JSON.stringify(MEMORY_TOOLS);
+  assert.doesNotMatch(p, /hábito|finanzas|gasto|proyecto|hito|vacaciones/i);
 });
 
 import { isFree, friendly, listModels } from '../js/ai-providers.js';
@@ -169,21 +103,19 @@ test('reintenta cuando el proveedor está saturado', async () => {
 });
 
 test('una respuesta vacía de Gemini da un error claro', async () => {
-  const s = upsertItem(emptyState(), habit());
   globalThis.fetch = async () => ({ ok: true, status: 200, json: async () => ({ candidates: [{ finishReason: 'MALFORMED_FUNCTION_CALL', content: { parts: [] } }] }) });
-  await assert.rejects(runAgent({ provider: 'google', key: 'k', model: 'm', state: s, today: TODAY, chat: [{ role: 'user', text: 'hola' }] }), /se ha liado/);
+  await assert.rejects(ask({ provider: 'google', memory: memory() }), /se ha liado/);
 });
 
-test('si falla el segundo paso, las propuestas ya hechas se conservan', async () => {
-  const s = upsertItem(emptyState(), habit());
+test('si falla el segundo paso, lo que ya había recordado se conserva', async () => {
   let n = 0;
   globalThis.fetch = async () => {
     n++;
-    if (n === 1) return { ok: true, status: 200, json: async () => ({ candidates: [{ content: { role: 'model', parts: [{ functionCall: { name: 'crear_habito', args: { nombre: 'Meditar', dias: [0] } } }] } }], usageMetadata: { promptTokenCount: 1000, candidatesTokenCount: 20 } }) };
+    if (n === 1) return { ok: true, status: 200, json: async () => ({ candidates: [{ content: { role: 'model', parts: [{ functionCall: { name: 'recordar', args: { texto: 'Estudia física' } } }] } }], usageMetadata: { promptTokenCount: 1000, candidatesTokenCount: 20 } }) };
     return { ok: false, status: 400, headers: { get: () => null }, json: async () => ({ error: { message: 'raro' } }) };
   };
-  const out = await runAgent({ provider: 'google', key: 'k', model: 'm', state: s, today: TODAY, chat: [{ role: 'user', text: 'hola' }] });
-  assert.equal(out.proposals.length, 1);
+  const out = await ask({ provider: 'google', memory: memory() });
+  assert.deepEqual(out.memories.map((m) => m.text), ['Estudia física']);
   assert.match(out.text, /No he podido terminar/);
   assert.deepEqual([out.usage.input, out.usage.output, out.usage.requests], [1000, 20, 1]);
 });
@@ -216,53 +148,6 @@ test('modelo de Google por defecto: Flash, no Flash-Lite ni Pro', () => {
   assert.equal(preferredModel('google', [...ids, { id: 'gemini-flash-latest' }]), 'gemini-flash-latest');
 });
 
-import { diffPatch, applyPatch, needsConfirm, systemPrompt } from '../js/ai-agent.js';
-
-test('deshacer: el parche solo revierte lo que tocó el cambio', () => {
-  let s = upsertItem(emptyState(), habit());
-  const r = apply(s, 'crear_habito', { nombre: 'Correr', dias: [0], objetivo: 'Salud' }, TODAY);
-  const patch = diffPatch(s, r.state);
-  // Después, la persona marca otra cosa: deshacer no lo pisa.
-  const later = apply(r.state, 'marcar_tarea', { id: 'h1', dia: 'hoy', valor: 1 }, TODAY).state;
-  const undone = applyPatch(later, patch);
-  assert.deepEqual(undone.items.map((i) => i.name), ['Leer']);
-  assert.equal(undone.goals.length, 0);
-  assert.equal(undone.logs[TODAY].h1, true);
-  // Ajustes y notas
-  const t = apply(s, 'cambiar_ajustes', { tema: 'claro' }, TODAY).state;
-  assert.equal(applyPatch(t, diffPatch(s, t)).settings.theme, s.settings.theme ?? null);
-  const n = apply({ ...s, notes: { [TODAY]: 'antes' } }, 'escribir_nota', { dia: 'hoy', texto: 'después' }, TODAY).state;
-  assert.equal(applyPatch(n, diffPatch({ ...s, notes: { [TODAY]: 'antes' } }, n)).notes[TODAY], 'antes');
-});
-
-test('modo de confirmación y cambios rápidos aplicados al momento', async () => {
-  assert.equal(needsConfirm('cambiar_ajustes', 'importantes'), false);
-  assert.equal(needsConfirm('crear_habito', 'importantes'), true);
-  assert.equal(needsConfirm('cambiar_ajustes', 'todo'), true);
-  assert.equal(needsConfirm('eliminar_tarea', 'nada'), false);
-  assert.match(systemPrompt(emptyState(), TODAY, 'importantes', [{ role: 'assistant', proposals: [{ title: 'Cambiar ajustes', lines: ['Tema claro'], status: 'applied' }] }]), /Cambiar ajustes \(Tema claro\): aplicado/);
-
-  let live = upsertItem(emptyState(), habit());
-  const replies = [
-    { choices: [{ message: { content: '', tool_calls: [
-      { id: 'a', type: 'function', function: { name: 'cambiar_ajustes', arguments: '{"tema":"claro"}' } },
-      { id: 'b', type: 'function', function: { name: 'crear_habito', arguments: '{"nombre":"Correr","dias":[0]}' } },
-    ] } }] },
-    { choices: [{ message: { content: 'Listo.' } }] },
-  ];
-  const sent = [];
-  globalThis.fetch = async (u, o) => { sent.push(JSON.parse(o.body)); return { ok: true, status: 200, json: async () => replies.shift() }; };
-  const out = await runAgent({
-    provider: 'openai', key: 'k', model: 'm', state: () => live, today: TODAY, chat: [{ role: 'user', text: 'claro y correr' }], mode: 'importantes',
-    applyNow: (p) => { const r = apply(live, p.tool, p.args, TODAY); live = r.state; p.status = 'applied'; return { ok: true }; },
-  });
-  assert.equal(live.settings.theme, 'light');
-  assert.deepEqual(out.proposals.map((p) => p.status), ['applied', 'pending']);
-  const tools = sent[1].messages.filter((m) => m.role === 'tool').map((m) => m.content);
-  assert.match(tools[0], /Aplicado ya/);
-  assert.match(tools[1], /Tarjeta mostrada/);
-});
-
 import { specialties, dueForCheck, checkModel, healthKey } from '../js/ai-models.js';
 
 test('especialidades de cada modelo', () => {
@@ -290,21 +175,20 @@ test('comprobación de modelos gratuitos', async () => {
 });
 
 test('un modelo que solo llama herramientas no se queda en bucle', async () => {
-  const s = upsertItem(emptyState(), habit());
   const sent = [];
+  const call = () => ({ ok: true, status: 200, json: async () => ({ choices: [{ message: { content: null, tool_calls: [{ id: `c${sent.length}`, type: 'function', function: { name: 'inventada', arguments: '{"a":1}' } }] } }] }) });
   globalThis.fetch = async (u, o) => {
     const body = JSON.parse(o.body);
     sent.push(body);
-    if (body.tool_choice === 'none') return { ok: true, status: 200, json: async () => ({ choices: [{ message: { content: 'Esta semana vas al 80 %.' } }] }) };
-    return { ok: true, status: 200, json: async () => ({ choices: [{ message: { content: null, tool_calls: [{ id: `c${sent.length}`, type: 'function', function: { name: 'leer_dias', arguments: '{"desde":"2026-12-14","hasta":"2026-12-17"}' } }] } }] }) };
+    if (body.tool_choice === 'none') return { ok: true, status: 200, json: async () => ({ choices: [{ message: { content: 'Vamos a verlo.' } }] }) };
+    return call();
   };
-  const out = await runAgent({ provider: 'openrouter', key: 'k', model: 'm', state: s, today: TODAY, chat: [{ role: 'user', text: '¿qué tal la semana?' }] });
-  assert.equal(out.text, 'Esta semana vas al 80 %.');
+  const out = await ask({ provider: 'openrouter', memory: memory() });
+  assert.equal(out.text, 'Vamos a verlo.');
   assert.equal(sent.length, 3); // llamada, repetición detectada, respuesta forzada sin herramientas
   // Si ni así escribe, se dice claramente.
-  globalThis.fetch = async () => ({ ok: true, status: 200, json: async () => ({ choices: [{ message: { content: null, tool_calls: [{ id: 'x', type: 'function', function: { name: 'leer_dias', arguments: '{"desde":"2026-12-14","hasta":"2026-12-17"}' } }] } }] }) });
-  const out2 = await runAgent({ provider: 'openrouter', key: 'k', model: 'm', state: s, today: TODAY, chat: [{ role: 'user', text: 'hola' }] });
-  assert.match(out2.text, /Prueba con otro modelo/);
+  globalThis.fetch = async () => call();
+  assert.match((await ask({ provider: 'openrouter', memory: memory() })).text, /Prueba con otro modelo/);
 });
 
 test('se descartan los modelos que solo saben usar herramientas', async () => {

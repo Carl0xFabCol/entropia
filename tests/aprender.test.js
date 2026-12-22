@@ -1,18 +1,14 @@
-// Progreso de aprendizaje: racha, cargas, ligas, repaso, copia, cuentas y tutor.
+// Progreso de aprendizaje: racha, cargas, ligas, repaso, datos guardados y tutor.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  emptyLearn, normalizeLearn, mergeLearn, addXp, xpOn, totalXp, addProblems, activeDay, streakInfo, streakTarget, leagueInfo, leagueTable, TIERS,
+  emptyLearn, normalizeLearn, addXp, xpOn, totalXp, addProblems, activeDay, streakInfo, streakTarget, leagueInfo, leagueTable, TIERS,
   reviewResult, dueReviews, finishSession, skipLessons, arcadeResult, courseProgress, nextLesson, lessonState, recommend, learnContext, XP,
 } from '../js/learn/engine.js';
 import { COURSES, courseById } from '../js/learn/catalog.js';
 import { askTutor, createLesson, safeSteps, parseLesson, tutorPrompt, describeStep, offlineHint, LESSON_TOOL } from '../js/learn/tutor.js';
 import { check, isGraded } from '../js/learn/checks.js';
-import { normalize, emptyState } from '../js/store.js';
-import { mergeStates, hasData } from '../js/account.js';
-import { makeBackup, readBackup } from '../js/backup.js';
-import { dayStats, sourceValue } from '../js/logic.js';
-import { buildBaseContext } from '../js/ai-agent.js';
+import { normalize, emptyState, load, save, clearAll, KEY } from '../js/store.js';
 import { addDays } from '../js/dates.js';
 
 const T = '2026-12-23'; // miércoles
@@ -38,10 +34,6 @@ test('cargas: una de regalo, otra cada 5 días, y se gastan solas al faltar', ()
   assert.ok(s.saved.has(addDays(T, -2)));
   assert.equal(streakInfo(withDays(1, 5, 6), T).count, 1); // tres días seguidos sin nada: se pierde
   assert.equal(streakInfo(withDays(1, 2, 3, 4, 5), T).charges, 2);
-  // Las vacaciones protegen sin gastar cargas.
-  const holiday = streakInfo(withDays(1, 6, 7), T, (k) => k >= addDays(T, -5) && k <= addDays(T, -2));
-  assert.equal(holiday.count, 3);
-  assert.equal(holiday.charges, 1);
 });
 
 test('XP: repetir lo mismo el mismo día no suma dos veces', () => {
@@ -110,37 +102,37 @@ test('juegos: guardan el mejor nivel y dan XP una vez al día', () => {
   assert.equal(b.learn.arcade.nim.best, 2);
 });
 
-test('juntar dos dispositivos suma días distintos y no duplica al repetir', () => {
-  const a = finishSession({ ...emptyLearn(), start: T }, { kind: 'lesson', id: 'algebra/balanza', results: ['first'], keys: ['algebra/balanza#0'], day: T, course: 'algebra' }).learn;
-  const b = finishSession({ ...emptyLearn(), start: addDays(T, -1) }, { kind: 'practice', id: 'logica/veraces', results: ['first'], day: addDays(T, -1), course: 'logica' }).learn;
-  const m = mergeLearn(a, b);
-  assert.equal(totalXp(m), totalXp(a) + totalXp(b));
-  assert.equal(streakInfo(m, T).count, 2);
-  assert.equal(m.start, addDays(T, -1));
-  assert.deepEqual(mergeLearn(m, b), m);
-  assert.deepEqual(mergeLearn(m, m), m);
-});
+const store = (init = {}) => { const m = new Map(Object.entries(init)); return { getItem: (k) => m.get(k) ?? null, setItem: (k, v) => m.set(k, String(v)), removeItem: (k) => m.delete(k), key: (i) => [...m.keys()][i], get length() { return m.size; } }; };
+const learned = () => finishSession({ ...emptyLearn(), start: T }, { kind: 'lesson', id: 'algebra/balanza', results: ['first'], day: T, course: 'algebra' }).learn;
 
-test('el estado, la copia y las cuentas conservan lo aprendido; los datos antiguos siguen valiendo', () => {
-  assert.deepEqual(normalize({ items: [] }).learn, emptyLearn());
-  const s = { ...emptyState(), learn: finishSession({ ...emptyLearn(), start: T }, { kind: 'lesson', id: 'algebra/balanza', results: ['first'], day: T, course: 'algebra' }).learn };
-  assert.ok(hasData(s), 'solo con lecciones ya hay datos que guardar en la cuenta');
-  const back = readBackup(JSON.stringify(makeBackup(s)));
-  assert.ok(back.ok);
-  assert.deepEqual(back.state.learn, s.learn);
-  assert.equal(mergeStates(emptyState(), s).learn.done['algebra/balanza'].best, 100);
+test('lo guardado se recupera igual y se descarta lo que no encaja', () => {
+  const s = { ...emptyState(), learn: learned() };
+  const mem = store();
+  assert.ok(save(s, mem));
+  assert.deepEqual(load(mem), s);
   const dirty = normalizeLearn({ xp: { ayer: { a: 1 }, [T]: { a: -5, b: 'x', c: 3 } }, done: { z: 4 }, days: { [T]: null }, custom: [{ id: 1 }], prof: [] });
   assert.deepEqual(dirty.xp, { [T]: { c: 3 } });
   assert.deepEqual([dirty.done, dirty.days, dirty.custom, dirty.prof], [{}, {}, [], {}]);
+  assert.deepEqual(load(store({ [KEY]: '{roto' })), emptyState());
 });
 
-test('el hábito «Aprender algo» se marca solo', () => {
-  const item = { id: 'h', kind: 'habit', name: 'Aprender algo', auto: 'aprender', days: [0, 1, 2, 3, 4, 5, 6], start: addDays(T, -1), pauses: [], end: null, target: null };
-  const s = { ...emptyState(), items: [item] };
-  assert.equal(dayStats(s, T, T).pct, 0);
-  s.learn = withDays(0);
-  assert.equal(sourceValue(s, 'aprender', T), 1);
-  assert.equal(dayStats(s, T, T).pct, 1);
+test('de la versión anterior se recoge lo aprendido, el tema y el recordatorio, sin tocar el original', () => {
+  const old = JSON.stringify({ version: 1, items: [{ id: 'h' }], money: [{ id: 'm' }], learn: learned(), settings: { onboarded: true, theme: 'light', reminder: '20:30', ai: true, closeReminder: '22:00' } });
+  const mem = store({ 'entropia:v1': old });
+  const s = load(mem);
+  assert.deepEqual(s, { version: 2, learn: learned(), settings: { theme: 'light', reminder: '20:30' } });
+  save(s, mem);
+  assert.equal(mem.getItem('entropia:v1'), old);
+  // Con datos nuevos, los antiguos ya no mandan.
+  save({ ...s, settings: { theme: 'dark', reminder: null } }, mem);
+  assert.equal(load(mem).settings.theme, 'dark');
+  assert.equal(normalize({ items: [] }).learn.start, null);
+});
+
+test('borrar todo quita también lo de versiones anteriores, y solo lo de Entropía', () => {
+  const mem = store({ 'entropia:v1': 'a', 'entropia:v2': 'b', [KEY]: 'c', 'entropia:ia': 'd', 'entropia:github': 'e', otra: 'f' });
+  clearAll(mem);
+  assert.deepEqual([mem.length, mem.getItem('otra')], [1, 'f']);
 });
 
 test('recomendaciones: primero lo que interesa y a tu nivel, sin cursos acabados', () => {
@@ -151,8 +143,8 @@ test('recomendaciones: primero lo que interesa y a tu nivel, sin cursos acabados
 });
 
 test('el chat conoce tu progreso', () => {
-  const s = { ...emptyState(), learn: { ...withDays(0, 1), start: T } };
-  assert.match(buildBaseContext(s, T), /racha 2 días/);
+  const l = { ...learned(), days: withDays(0, 1).days };
+  assert.match(learnContext(l, T, COURSES), /racha 2 días.*cursos: .* 1\/\d/);
   assert.match(learnContext(emptyLearn(), T), /aún no ha empezado/);
 });
 

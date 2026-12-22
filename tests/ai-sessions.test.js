@@ -112,18 +112,16 @@ test('si el almacenamiento se llena, se sacrifican conversaciones antiguas', () 
 });
 
 test('el prompt incluye la memoria y las herramientas recordar/olvidar', () => {
-  const state = { goals: [], items: [], logs: {}, notes: {}, breaks: [], settings: {} };
   const mem = memoryBlock([{ id: 'm1', text: 'Trabaja de noche' }]);
-  const p = systemPrompt(state, '2026-12-17', 'importantes', [], mem);
+  const p = systemPrompt({ today: '2026-12-17', memory: mem });
   assert.match(p, /\[m1\] Trabaja de noche/);
   assert.match(p, /recordar/);
-  assert.doesNotMatch(systemPrompt(state, '2026-12-17', 'importantes', []), /memoria entre conversaciones/);
+  assert.doesNotMatch(systemPrompt({ today: '2026-12-17' }), /memoria entre conversaciones/);
   assert.deepEqual(MEMORY_TOOLS.map((t) => t.name), ['recordar', 'olvidar']);
 });
 
 test('el agente guarda y olvida recuerdos al momento', async () => {
-  const { runAgent, TOOLS, READ_TOOLS } = await import('../js/ai-agent.js');
-  const state = { goals: [], items: [], logs: {}, notes: {}, breaks: [], settings: {} };
+  const { runAgent } = await import('../js/ai-agent.js');
   let ai = addMemory(emptyAi(), 'Vive en Madrid').ai;
   const oldId = ai.memory[0].id;
   const replies = [
@@ -136,7 +134,7 @@ test('el agente guarda y olvida recuerdos al momento', async () => {
   const sent = [];
   globalThis.fetch = async (url, opts) => { sent.push(JSON.parse(opts.body)); return { ok: true, status: 200, json: async () => replies.shift() }; };
   const out = await runAgent({
-    provider: 'openrouter', key: 'k', model: 'm', state, today: '2026-12-17', chat: [{ role: 'user', text: 'Me he mudado a Valencia' }],
+    provider: 'openrouter', key: 'k', model: 'm', today: '2026-12-17', chat: [{ role: 'user', text: 'Me he mudado a Valencia' }],
     memory: {
       block: memoryBlock(ai.memory),
       remember: (t) => { const r = addMemory(ai, t); ai = r.ai; return r; },
@@ -144,9 +142,8 @@ test('el agente guarda y olvida recuerdos al momento', async () => {
     },
   });
   assert.equal(out.text, 'Apuntado.');
-  assert.equal(out.proposals.length, 0);
   assert.deepEqual(out.memories.map((m) => m.action), ['saved', 'forgot']);
   assert.deepEqual(ai.memory.map((m) => m.text), ['Se ha mudado a Valencia']);
-  assert.equal(sent[0].tools.length, TOOLS.length + READ_TOOLS.length + 2);
+  assert.equal(sent[0].tools.length, MEMORY_TOOLS.length);
   assert.match(sent[0].messages[0].content, /Vive en Madrid/);
 });
