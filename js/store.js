@@ -1,5 +1,6 @@
 // Datos guardados en el dispositivo (localStorage). Sin cuenta ni servidor.
 import { todayKey, addDays } from './dates.js';
+import { emptyLearn, normalizeLearn } from './learn/engine.js';
 
 const KEY = 'entropia:v1';
 
@@ -17,6 +18,7 @@ export function emptyState() {
     money: [],
     assets: [],
     activity: {},
+    learn: emptyLearn(),
     settings: { onboarded: false, reminder: null, closeReminder: null },
   };
 }
@@ -45,6 +47,7 @@ export function normalize(raw) {
     assets: list(raw.assets, (a) => typeof a.name === 'string' && Number.isInteger(a.value) && a.value >= 0)
       .map((a) => ({ kind: 'activo', category: 'Otros', updated: null, ...a })),
     activity: cleanActivity(raw.activity),
+    learn: normalizeLearn(raw.learn),
     settings: { ...base.settings, ...(raw.settings || {}) },
   };
 }

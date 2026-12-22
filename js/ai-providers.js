@@ -147,8 +147,7 @@ const openaiStyle = (url, extraHeaders = {}) => ({
       body: JSON.stringify({
         model,
         messages: conv,
-        tools: tools.map((t) => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.parameters } })),
-        ...(noTools ? { tool_choice: 'none' } : {}),
+        ...(tools.length ? { tools: tools.map((t) => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.parameters } })), ...(noTools ? { tool_choice: 'none' } : {}) } : {}),
       }),
       signal,
     }, provider);
@@ -175,8 +174,7 @@ const anthropic = {
         max_tokens: 4096,
         system: conv.system,
         messages: conv.messages,
-        tools: tools.map((t) => ({ name: t.name, description: t.description, input_schema: t.parameters })),
-        ...(noTools ? { tool_choice: { type: 'none' } } : {}),
+        ...(tools.length ? { tools: tools.map((t) => ({ name: t.name, description: t.description, input_schema: t.parameters })), ...(noTools ? { tool_choice: { type: 'none' } } : {}) } : {}),
       }),
       signal,
     }, 'Anthropic');
@@ -206,8 +204,7 @@ const google = {
       body: JSON.stringify({
         systemInstruction: conv.systemInstruction,
         contents: conv.contents,
-        tools: [{ functionDeclarations: tools.map((t) => ({ name: t.name, description: t.description, parameters: t.parameters })) }],
-        ...(noTools ? { toolConfig: { functionCallingConfig: { mode: 'NONE' } } } : {}),
+        ...(tools.length ? { tools: [{ functionDeclarations: tools.map((t) => ({ name: t.name, description: t.description, parameters: t.parameters })) }], ...(noTools ? { toolConfig: { functionCallingConfig: { mode: 'NONE' } } } : {}) } : {}),
       }),
       signal,
     }, 'Google');
