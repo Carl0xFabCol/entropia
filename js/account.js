@@ -4,6 +4,7 @@
 import { readStateFile } from './bridge.js';
 import { normalize, emptyState } from './store.js';
 import { summarize, isEmpty } from './backup.js';
+import { mergeLearn } from './learn/engine.js';
 
 export const hasData = (s) => !!s && (!isEmpty(s) || !!(s.projects?.length || s.wins?.length || s.money?.length || s.assets?.length));
 
@@ -97,7 +98,7 @@ export function mergeStates(mine, theirs) {
   for (const [day, vals] of Object.entries(a.logs)) logs[day] = { ...(b.logs[day] || {}), ...vals };
   const notes = { ...b.notes };
   for (const [day, t] of Object.entries(a.notes)) if (t) notes[day] = t;
-  const out = { ...emptyState(), ...a, logs, notes, settings: { ...b.settings, ...a.settings, onboarded: a.settings.onboarded || b.settings.onboarded } };
+  const out = { ...emptyState(), ...a, logs, notes, learn: mergeLearn(a.learn, b.learn), settings: { ...b.settings, ...a.settings, onboarded: a.settings.onboarded || b.settings.onboarded } };
   for (const k of ['goals', 'items', 'breaks', 'projects', 'milestones', 'wins', 'money', 'assets']) out[k] = byId(a[k], b[k]);
   return normalize(out);
 }

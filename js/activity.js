@@ -7,6 +7,7 @@ import { recordActivity } from './store.js';
 /** Fuentes que se pintan, en orden, con su paleta (las de logic.PALETTES). */
 export const LANES = [
   { id: 'tareas', name: 'Tareas', palette: 'ambar' },
+  { id: 'aprender', name: 'Aprender', palette: 'verde' },
   { id: 'github', name: 'GitHub', palette: 'azul' },
   { id: 'claude-code', name: 'Claude Code', palette: 'coral' },
   { id: 'codex', name: 'Codex', palette: 'turquesa' },
@@ -20,7 +21,7 @@ export const LANE_BY_ID = Object.fromEntries(LANES.map((l) => [l.id, l]));
 export function withSessions(state, sessions = []) {
   const by = {};
   for (const s of sessions) {
-    if (!AUTO_SOURCES[s?.tool] || s.tool === 'github') continue;
+    if (!AUTO_SOURCES[s?.tool] || s.tool === 'github' || s.tool === 'aprender') continue;
     const when = s.started || s.updated;
     if (!when) continue;
     const d = toKey(new Date(when));
@@ -83,6 +84,7 @@ export function seriesStats(list) {
 /** ¿Hay algo de esa fuente para este proyecto (o en general) en el registro? */
 export function hasSource(state, lane, projectId = null) {
   if (lane === 'tareas') return true;
+  if (lane === 'aprender') return !projectId && Object.keys(state.learn?.days || {}).length > 0;
   const bucket = state.activity?.[lane];
   if (!bucket) return false;
   if (lane !== 'github') return projectId ? !!bucket[projectId] && Object.keys(bucket[projectId]).length > 0 : Object.keys(bucket).length > 0;

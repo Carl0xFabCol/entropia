@@ -2,4 +2,3 @@ node_modules/
 .DS_Store
 server/.dev.vars
 server/.wrangler/
-dist/

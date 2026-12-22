@@ -1,0 +1,25 @@
+{
+  "name": "Entropía",
+  "short_name": "Entropía",
+  "description": "Aprende resolviendo problemas y minijuegos, y enciende una casilla cada día.",
+  "lang": "es",
+  "id": "./",
+  "start_url": "./#aprender",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#0E0D0C",
+  "theme_color": "#0E0D0C",
+  "categories": ["education", "productivity"],
+  "icons": [
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" },
+    { "src": "icons/icon.svg", "sizes": "any", "type": "image/svg+xml" }
+  ],
+  "shortcuts": [
+    { "name": "Puzle del día", "url": "./#puzle" },
+    { "name": "Mis hábitos", "url": "./#hoy" },
+    { "name": "Mapa del año", "url": "./#mapa" }
+  ]
+}

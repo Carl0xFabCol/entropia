@@ -2,6 +2,7 @@
 // Sin cuenta ni servidor: el archivo ES la cuenta. Restaurar reemplaza todo el estado,
 // así que en el otro dispositivo la app sigue exactamente donde estaba.
 import { normalize } from './store.js';
+import { hasLearn, learnOf } from './learn/engine.js';
 
 export const FORMAT = 1;
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
@@ -24,12 +25,13 @@ export function summarize(state) {
     events: state.items.filter((i) => i.kind === 'event').length,
     days: days.length,
     notes: Object.keys(state.notes || {}).length,
+    concepts: Object.keys(learnOf(state).done).length,
     from: days[0] || null,
     to: days[days.length - 1] || null,
   };
 }
 
-export const isEmpty = (s) => !s.goals.length && !s.items.length && !Object.keys(s.logs).length;
+export const isEmpty = (s) => !s.goals.length && !s.items.length && !Object.keys(s.logs).length && !hasLearn(s);
 
 /**
  * Lee el texto de un archivo de copia. Acepta el formato con cabecera y también el JSON
@@ -70,7 +72,7 @@ export function readBackup(text) {
     if (Object.keys(kept).length) logs[day] = kept;
   }
   const state = { ...n, goals, items, logs, settings: { ...n.settings, onboarded: true } };
-  if (isEmpty(state)) return fail('Esa copia está vacía: no tiene objetivos, hábitos ni días marcados.');
+  if (isEmpty(state)) return fail('Esa copia está vacía: no tiene cursos, objetivos, hábitos ni días marcados.');
   return { ok: true, state, exportedAt };
 }
 

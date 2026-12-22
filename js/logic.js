@@ -9,6 +9,7 @@ export const PALETTES = {
   violeta: { name: 'Violeta', steps: ['#2E2B28', '#3E2563', '#5E3A93', '#8657CC', '#C9A2FF'] },
   rosa: { name: 'Rosa', steps: ['#2E2B28', '#5A1F3A', '#8C2F5A', '#C9487F', '#FF8FB8'] },
   turquesa: { name: 'Turquesa', steps: ['#2E2B28', '#0F4446', '#17696B', '#22A3A0', '#6FE3DA'] },
+  verde: { name: 'Verde', steps: ['#2E2B28', '#24401A', '#3C6A28', '#62A040', '#A9DB7E'] },
   coral: { name: 'Coral', steps: ['#2E2B28', '#5C2716', '#8F3D22', '#CF5E36', '#FF9A73'] },
 };
 export const GOAL_COLORS = ['azul', 'violeta', 'rosa', 'turquesa', 'coral', 'ambar'];
@@ -71,6 +72,7 @@ export function matchesFilter(it, filter) {
  * (o '-' si la sesión no era de ningún proyecto) con sesiones.
  */
 export const AUTO_SOURCES = {
+  aprender: { name: 'Aprender', unit: ['concepto', 'conceptos'] },
   github: { name: 'GitHub', unit: ['commit', 'commits'] },
   'claude-code': { name: 'Claude Code', unit: ['sesión', 'sesiones'] },
   codex: { name: 'Codex', unit: ['sesión', 'sesiones'] },
@@ -93,6 +95,8 @@ export function projectRepos(state, projectId = null) {
  * sin proyecto, todo (en GitHub, todos tus repositorios importados).
  */
 export function sourceValue(state, source, key, projectId = null) {
+  // Lo aprendido vive con los cursos, no en el registro: conceptos, prácticas y repasos de ese día.
+  if (source === 'aprender') { const d = projectId ? null : state.learn?.days?.[key]; return d ? (d.c || 0) + (d.s || 0) : 0; }
   const bucket = state.activity?.[source];
   if (!bucket) return 0;
   let n = 0;
