@@ -1,5 +1,5 @@
 // Historial de conversaciones con la IA y su memoria a largo plazo.
-// Todo vive en `entropia:ia` (solo en este dispositivo, fuera de la copia de seguridad).
+// Todo vive en `entropia:ia` (solo en este dispositivo).
 
 export const SESSIONS_MAX = 50;
 export const SESSION_MSGS = 80;

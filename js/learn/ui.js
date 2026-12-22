@@ -2,7 +2,7 @@
 // app.js le pasa el estado y las piezas comunes; aquí se decide qué se ve y cómo se abre cada sesión.
 import { AREAS, COURSES, PATHS, LEVELS, areaOf, courseById, findLesson, stepByKey, practiceSteps, checkSteps, gameStep, dailyPuzzle } from './catalog.js';
 import {
-  TIERS, learnOf, emptyLearn, streakInfo, streakTarget, leagueInfo, leagueTable, totalXp, xpOn, dueReviews, courseProgress, courseLessons, nextLesson,
+  TIERS, learnOf, streakInfo, streakTarget, leagueInfo, leagueTable, totalXp, xpOn, dueReviews, courseProgress, courseLessons, nextLesson,
   lessonState, recommend, finishSession, skipLessons, arcadeResult, addProblems, activeDay, mondayOf, STREAK_PROBLEMS, CHARGE_MAX,
 } from './engine.js';
 import { GAMES, GAME_IDS } from './games.js';
@@ -13,8 +13,8 @@ import { mount } from './widgets.js';
 import { kelvin, makeSfx } from './kelvin.js';
 import { li, GAME_ICON } from './icons.js';
 import { rng } from './rng.js';
-import { inline, esc } from './text.js';
-import { addDays, shortDate, weekday, WEEKDAY_INITIALS, WEEKDAYS, longDate, capitalize } from '../dates.js';
+import { esc, plural } from './text.js';
+import { addDays, shortDate, weekday, WEEKDAY_INITIALS, WEEKDAYS, capitalize } from '../dates.js';
 import { icons } from '../icons.js';
 
 const PLAY = ['leccion', 'practica', 'prueba', 'repaso', 'puzle', 'juego', 'mia'];
@@ -22,17 +22,15 @@ const MOTIVES = [['curiosidad', 'Curiosidad: me gusta entender cosas', 'spark'],
 const MATH = [['Contar y repartir', '3/4 de 20'], ['Ecuaciones sencillas', '2x + 3 = 11'], ['Funciones y gráficas', 'y = 2x + 1'], ['Cálculo', 'la derivada de x²']];
 const GOALS = [[1, 'Tranquilo', '1 concepto al día · 5 min'], [2, 'Constante', '2 conceptos al día · 10 min'], [3, 'Intenso', '3 conceptos al día · 15 min']];
 const vars = (a) => `--c:${a.c};--c2:${a.c2};--deep:${a.deep}`;
-const plural = (n, a, b) => `${n} ${n === 1 ? a : b}`;
 
 export function createLearn(d) {
   const L = () => learnOf(d.state());
   const today = () => d.today();
   const set = (l) => d.commit({ ...d.state(), learn: l });
-  const onBreak = (k) => d.onBreak(k);
-  const streak = (l = L()) => streakInfo(l, today(), onBreak);
+  const streak = (l = L()) => streakInfo(l, today());
   const sfx = makeSfx(() => L().prefs.sound !== false);
   const reduced = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
-  const ui = { area: null, q: '', onb: { step: 0, solved: false, motive: null, areas: [], level: 1, goal: 1, reminder: '', habit: true }, making: null, makeErr: '', topic: '' };
+  const ui = { area: null, q: '', onb: { step: 0, solved: false, motive: null, areas: [], level: 1, goal: 1, reminder: '' }, making: null, makeErr: '', topic: '' };
   let player = null; let playing = null; let demo = null;
 
   // ——— Piezas ———
@@ -62,35 +60,33 @@ export function createLearn(d) {
       <span class="c-meta">${p.done ? cellsBar(p.done, p.total) : `<span>${plural(p.total, 'concepto', 'conceptos')}</span><span>${LEVELS[c.level]}</span>`}</span></span></a>`;
   }
 
-  function continueCard(c, l, first) {
+  function continueCard(c, l) {
     const a = areaOf(c.area); const n = nextLesson(l, c); const p = courseProgress(l, c); const half = n && savedSession(n.id);
     return `<section class="go-card" style="${vars(a)}">
       <div class="go-top">${tile(c.icon, a, 'xl')}<div class="grow"><a href="#curso/${c.id}" class="go-course">${esc(c.name)}</a><div class="go-lesson">${n ? esc(n.name) : 'Curso completo'}</div>${n ? `<div class="go-sub">${esc(n.sub)}</div>` : ''}</div></div>
       ${cellsBar(p.done, p.total)}
       ${n ? `<a class="btn big primary" href="#leccion/${n.id}">${half ? 'Seguir donde lo dejaste' : p.done ? 'Continuar' : 'Empezar'}</a>` : `<a class="btn big" href="#curso/${c.id}">Practicar lo aprendido</a>`}
-      ${first ? '' : ''}</section>`;
+</section>`;
   }
 
   // ——— Inicio ———
   function viewHome() {
     const l = L(); const t = today();
-    if (!l.start) return viewWelcomeBack();
     const s = streak(l); const day = l.days[t] || { p: 0, c: 0, s: 0 }; const goal = l.prefs.goal || 1; const due = dueReviews(l, t).length; const pz = dailyPuzzle(t);
     const active = Object.keys(l.enrolled).map(courseById).filter((c) => c && courseProgress(l, c).pct < 1).sort((a, b) => (b.id === l.cur) - (a.id === l.cur) || (l.enrolled[b.id] > l.enrolled[a.id] ? 1 : -1)).slice(0, 4);
     const rec = recommend(l, COURSES.filter((c) => !l.enrolled[c.id]), 4); const main = active.length ? active : rec.slice(0, 1);
-    const hab = d.habits(); const lg = leagueInfo(l, t);
+    const lg = leagueInfo(l, t);
     const line = s.todayDone ? (s.count >= 2 ? `Racha de ${s.count} días. Hoy ya está encendido.` : 'Hoy ya está encendido.') : s.count ? `Llevas ${plural(s.count, 'día', 'días')}. Un concepto o ${STREAK_PROBLEMS} problemas encienden hoy.` : `Un concepto o ${STREAK_PROBLEMS} problemas encienden la casilla de hoy.`;
     const plan = [
       { on: day.c >= goal, t: goal > 1 ? `${goal} conceptos` : 'Un concepto', m: `${Math.min(day.c, goal)} de ${goal}`, h: main[0] && nextLesson(l, main[0]) ? `#leccion/${nextLesson(l, main[0]).id}` : '#cursos', i: 'book' },
       ...(due || day.s ? [{ on: !due || day.s > 0, t: 'Repasar', m: due ? plural(Math.min(due, 8), 'problema', 'problemas') : 'Al día', h: due ? '#repaso' : null, i: 'repeat' }] : []),
       { on: !!l.puzzles[t], t: `Puzle del día: ${pz.name}`, m: l.puzzles[t] ? 'Resuelto' : `Nivel ${pz.level} · +40 XP`, h: '#puzle', i: GAME_ICON[pz.id] },
-      ...(hab ? [{ on: hab.done === hab.total, t: 'Tus hábitos', m: `${hab.done} de ${hab.total}`, h: '#hoy', i: 'home' }] : []),
     ];
     return `<main class="screen learn">
-      <header class="head"><div><div class="kicker">${esc(d.hello())}</div><h1>Aprender</h1></div><div class="head-actions">${d.account()}</div></header>
+      <header class="head"><div><div class="kicker">${esc(d.hello())}</div><h1>Aprender</h1></div><div class="head-actions">${d.gear()}</div></header>
       <section class="lit"><div class="lit-week" aria-label="Esta semana">${weekCells(l).map((w) => `<span class="${w.cls}" title="${esc(w.title)}"><i class="cell ${w.cell}"></i>${w.label}</span>`).join('')}</div>
         <p>${esc(line)}</p>${chips()}</section>
-      <div class="go-row ${main.length > 1 ? 'many' : ''}">${main.map((c, i) => continueCard(c, l, !i)).join('')}</div>
+      <div class="go-row ${main.length > 1 ? 'many' : ''}">${main.map((c) => continueCard(c, l)).join('')}</div>
       <section><h2 class="l-h">Hoy</h2><div class="plan">${plan.map((p) => `<${p.h ? `a href="${p.h}"` : 'div'} class="plan-row ${p.on ? 'on' : ''}"><span class="p-ico">${li[p.i] || li.spark}</span><span class="grow"><b>${esc(p.t)}</b><small>${esc(p.m)}</small></span><i class="cell ${p.on ? 'l4' : 'none'}"></i></${p.h ? 'a' : 'div'}>`).join('')}</div></section>
       <section><div class="l-hrow"><h2 class="l-h">Juegos</h2><a href="#juegos">Ver los ${GAME_IDS.length}</a></div><div class="rail">${pickGames(l).map((id) => gameCard(id, l)).join('')}</div></section>
       ${rec.length ? `<section><div class="l-hrow"><h2 class="l-h">Para ti</h2><a href="#cursos">Todos los cursos</a></div><div class="courses">${(active.length ? rec : rec.slice(1)).slice(0, 3).map((c) => courseCard(c, l)).join('')}</div></section>` : ''}
@@ -99,12 +95,6 @@ export function createLearn(d) {
     </main>${d.nav('aprender')}`;
   }
   const pickGames = (l) => [...GAME_IDS].sort((a, b) => ((l.arcade[b]?.at || '') > (l.arcade[a]?.at || '') ? 1 : -1)).slice(0, 6);
-
-  function viewWelcomeBack() {
-    return `<main class="screen learn"><header class="head"><div><div class="kicker">${esc(d.hello())}</div><h1>Aprender</h1></div><div class="head-actions">${d.account()}</div></header>
-      <section class="hello-card">${kelvin('hola', 104)}<h2>Ahora Entropía también te enseña</h2><p>${COURSES.length} cursos que se aprenden resolviendo, ${GAME_IDS.length} minijuegos y un tutor que te hace pensar. Tus hábitos, proyectos y finanzas siguen donde estaban, en Hoy.</p>
-      <a class="btn big primary" href="#empezar">Empezar</a><a class="btn big ghost" href="#hoy">Ir a mis hábitos</a></section></main>${d.nav('aprender')}`;
-  }
 
   function makeCard() {
     const l = L(); const mine = l.custom.length;
@@ -124,7 +114,7 @@ export function createLearn(d) {
   }
   function viewCourses() {
     const l = L();
-    return `<main class="screen learn wide"><header class="head"><h1>Cursos</h1><div class="head-actions">${d.account()}</div></header>
+    return `<main class="screen learn wide"><header class="head"><h1>Cursos</h1><div class="head-actions">${d.gear()}</div></header>
       <input class="input" type="search" id="course-q" placeholder="Buscar un tema" aria-label="Buscar un tema" value="${esc(ui.q)}" autocomplete="off">
       <div class="chips scroll"><button type="button" class="chip" data-act="learn-area" data-v="" aria-pressed="${!ui.area}">Todo</button>${AREAS.map((a) => `<button type="button" class="chip" data-act="learn-area" data-v="${a.id}" aria-pressed="${ui.area === a.id}"><span class="dot" style="background:${a.c}"></span>${esc(a.name)}</button>`).join('')}</div>
       ${ui.area || ui.q ? '' : `<section><h2 class="l-h">Rutas</h2><div class="rail">${PATHS.map((p) => { const cs = p.courses.map(courseById); const done = cs.reduce((n, c) => n + courseProgress(l, c).done, 0); const tot = cs.reduce((n, c) => n + courseProgress(l, c).total, 0); return `<button type="button" class="path-card" data-act="learn-path" data-id="${p.id}"><span class="p-stack">${cs.slice(0, 4).map((c) => tile(c.icon, areaOf(c.area), 'sm')).join('')}</span><b>${esc(p.name)}</b><small>${esc(p.desc)}</small><span class="lg-bar"><i style="width:${(done / tot) * 100}%"></i></span></button>`; }).join('')}</div></section>`}
@@ -192,14 +182,12 @@ export function createLearn(d) {
     const lv = (x) => (x <= 0 ? 0 : x < 40 ? 1 : x < 90 ? 2 : x < 160 ? 3 : 4);
     const cells = Array.from({ length: W * 7 }, (_, i) => { const k = addDays(start, i); const x = xpOn(l, k); return `<span class="cell ${k > t ? 'none' : x ? `l${lv(x)}` : s.saved.has(k) ? 'brk' : 'l0'} ${k === t ? 'today' : ''}" title="${esc(shortDate(k))}: ${x} XP"></span>`; }).join('');
     const ms = medals(l); const got = ms.filter((m) => m[2] >= m[3]).length;
-    const link = (href, icon, a, b) => `<a href="${href}" class="me-link">${icon}<span class="grow"><b>${a}</b><small>${b}</small></span>${icons.chev}</a>`;
-    return `<main class="screen learn"><header class="head"><h1>Tú</h1><div class="head-actions">${d.account()}</div></header>
+    return `<main class="screen learn"><header class="head"><h1>Tú</h1><div class="head-actions">${d.gear()}</div></header>
       <section class="me-streak">${kelvin(s.todayDone ? 'genial' : s.count ? 'hola' : 'duerme', 92)}<div><b class="num">${s.count}</b><span>${s.count === 1 ? 'día de racha' : 'días de racha'}</span><small>Siguiente meta: ${streakTarget(s.count)} · mejor: ${s.best}</small></div></section>
       <div class="me-charge">${Array.from({ length: CHARGE_MAX }, (_, i) => `<span class="${i < s.charges ? 'on' : ''}">${li.bolt}</span>`).join('')}<p>${s.charges ? `<b>${plural(s.charges, 'carga', 'cargas')}.</b> Si un día no puedes, ${s.charges === 1 ? 'protege' : 'cada una protege'} tu racha sola.` : '<b>Sin cargas.</b> Hoy la racha no tiene red.'} ${s.charges < CHARGE_MAX ? `Ganas otra en ${plural(s.next, 'día', 'días')} de aprender.` : ''}</p></div>
       <div class="stats"><div class="stat"><div class="v num">${totalXp(l).toLocaleString('es-ES')}</div><div class="k">XP en total</div></div><div class="stat"><div class="v num">${Object.values(l.done).filter((r) => !r.test).length}</div><div class="k">conceptos</div></div><a class="stat" href="#liga" style="--t:${T.color}"><div class="v tcol">${T.name}</div><div class="k">tu liga</div></a></div>
       <section class="card"><h2 class="l-h">Cuatro meses de aprender</h2><div class="strip-wrap"><div class="strip-days"><div>L</div><div></div><div>X</div><div></div><div>V</div><div></div><div>D</div></div><div class="strip" role="img" aria-label="Mapa de XP de las últimas 16 semanas">${cells}</div></div></section>
       <section><div class="l-hrow"><h2 class="l-h">Medallas</h2><span class="muted small">${got} de ${ms.length}</span></div><div class="medals">${ms.map(([n, desc, v, goal, i]) => `<div class="medal ${v >= goal ? 'on' : ''}"><span>${li[i]}</span><b>${n}</b><small>${v >= goal ? desc : `${desc} · ${Math.min(v, goal)}/${goal}`}</small></div>`).join('')}</div></section>
-      <section><h2 class="l-h">Tu día a día</h2><div class="me-links">${link('#hoy', icons.sun, 'Hoy', 'Hábitos y tareas')}${link('#mapa', icons.grid, 'Mapa', 'El año en casillas')}${link('#proyectos', icons.folder, 'Proyectos', 'Objetivos, hitos y repositorios')}${link('#panel', icons.panel, 'Panel', 'GitHub, agentes, finanzas y noticias')}</div></section>
       <section class="card"><h2 class="l-h">Preferencias</h2><div class="setting"><span>Meta diaria</span><div class="seg">${GOALS.map(([n]) => `<button type="button" data-act="learn-goal" data-v="${n}" aria-pressed="${(l.prefs.goal || 1) === n}">${n}</button>`).join('')}</div></div>
         <div class="setting"><span>Sonidos y vibración</span><button type="button" class="switch" role="switch" aria-checked="${l.prefs.sound !== false}" aria-label="Sonidos y vibración" data-act="learn-sound"><span></span></button></div>
         <div class="setting"><span>Intereses y nivel</span><a class="btn sm" href="#empezar">Cambiar</a></div></section></main>${d.nav('tu')}`;
@@ -208,11 +196,10 @@ export function createLearn(d) {
   // ——— Bienvenida ———
   const onbSteps = () => ['demo', 'motive', 'areas', 'level', 'goal', 'pick'];
   function viewStart() {
-    const o = ui.onb; const isNew = !d.state().settings.onboarded; const steps = onbSteps(); const at = steps[Math.max(0, o.step - 1)];
+    const o = ui.onb; const isNew = !L().start; const steps = onbSteps(); const at = steps[Math.max(0, o.step - 1)];
     if (isNew && o.step === 0) {
       return `<main class="onb learn-onb"><div class="onb-hero">${kelvin('hola', 148)}<h1>Aprende jugando</h1><p class="lead">Matemáticas, lógica, código, ciencia e IA. Sin vídeos: resuelves, fallas, entiendes.</p></div>
-        <div class="stack"><button type="button" class="btn primary big" data-act="learn-onb" data-v="next">Empezar</button>${d.canSignIn() ? '<button type="button" class="btn big" data-act="account-open">Entrar o crear cuenta</button>' : ''}
-        <label class="btn ghost big" for="import-file-onb">Ya uso Entropía: restaurar una copia</label><input id="import-file-onb" type="file" accept=".json,application/json,text/plain" class="sr-only" data-import></div></main>`;
+        <div class="stack"><button type="button" class="btn primary big" data-act="learn-onb" data-v="next">Empezar</button></div></main>`;
     }
     const opt = (on, act, v, inner, role = 'aria-pressed') => `<button type="button" class="w-opt" data-act="learn-onb-set" data-k="${act}" data-v="${v}" ${role}="${on}">${inner}</button>`;
     const body = {
@@ -220,8 +207,7 @@ export function createLearn(d) {
       motive: () => `<h1>¿Qué te trae por aquí?</h1><div class="w-opts">${MOTIVES.map(([k, t, i]) => opt(o.motive === k, 'motive', k, `${li[i]}<span>${t}</span>`)).join('')}</div>`,
       areas: () => `<h1>¿Qué te apetece aprender?</h1><p class="lead">Elige las que quieras.</p><div class="w-opts onb-areas">${AREAS.map((a) => `<button type="button" class="w-opt" style="${vars(a)}" data-act="learn-onb-set" data-k="areas" data-v="${a.id}" aria-pressed="${o.areas.includes(a.id)}"><i class="cell"></i><span>${a.name}</span></button>`).join('')}</div>`,
       level: () => `<h1>¿Hasta dónde llegas con las mates?</h1><p class="lead">Para no aburrirte ni agobiarte. Nadie te examina.</p><div class="w-opts">${MATH.map(([t, e], i) => opt(o.level === i, 'level', i, `<span><b>${t}</b><small class="mono">${e}</small></span>`)).join('')}</div>`,
-      goal: () => `<h1>Tu ritmo</h1><p class="lead">Mejor poco y a menudo.</p><div class="w-opts">${GOALS.map(([n, t, s]) => opt(o.goal === n, 'goal', n, `<span><b>${t}</b><small>${s}</small></span>`)).join('')}</div><div class="setting"><label for="onb-rem">Recordármelo a las</label><input id="onb-rem" type="time" class="input" value="${esc(o.reminder)}" data-onb-time></div>
-        <div class="setting"><span>Añadir «Aprender algo» a mis hábitos<small class="hint" style="display:block">Se marca solo cuando terminas un concepto</small></span><button type="button" class="switch" role="switch" aria-checked="${o.habit}" aria-label="Añadir a mis hábitos" data-act="learn-onb-set" data-k="habit" data-v="1"><span></span></button></div>`,
+      goal: () => `<h1>Tu ritmo</h1><p class="lead">Mejor poco y a menudo.</p><div class="w-opts">${GOALS.map(([n, t, s]) => opt(o.goal === n, 'goal', n, `<span><b>${t}</b><small>${s}</small></span>`)).join('')}</div><div class="setting"><label for="onb-rem">Recordármelo a las</label><input id="onb-rem" type="time" class="input" value="${esc(o.reminder)}" data-onb-time></div>`,
       pick: () => { const l = { ...L(), prof: { areas: o.areas, level: o.level } }; return `<h1>Elige por dónde empezar</h1><p class="lead">Podrás seguir varios a la vez.</p><div class="courses">${recommend(l, COURSES, 5).map((c) => `<button type="button" class="course" style="${vars(areaOf(c.area))}" data-act="learn-onb-go" data-id="${c.id}">${tile(c.icon, areaOf(c.area))}<span class="grow"><span class="c-name">${esc(c.name)}</span><span class="c-desc">${esc(c.desc)}</span></span>${icons.chev}</button>`).join('')}</div>`; },
     }[at]();
     const can = { demo: o.solved, motive: !!o.motive, areas: o.areas.length > 0, level: true, goal: true, pick: false }[at];
@@ -239,7 +225,7 @@ export function createLearn(d) {
   async function finishOnb(courseId) {
     const o = ui.onb; const t = today(); const l = L();
     const next = { ...l, start: l.start || t, prof: { motive: o.motive, areas: o.areas, level: o.level }, prefs: { ...l.prefs, goal: o.goal }, cur: courseId, enrolled: { ...l.enrolled, [courseId]: l.enrolled[courseId] || t } };
-    await d.finishOnboarding({ learn: next, reminder: o.reminder || null, habit: o.habit ? { name: 'Aprender algo', target: o.goal > 1 ? o.goal : null, unit: 'conceptos' } : null });
+    await d.finishOnboarding({ learn: next, reminder: o.reminder || null });
     ui.onb = { ...ui.onb, step: 0 };
     location.hash = `#leccion/${nextLesson(next, courseById(courseId))?.id || courseLessons(courseById(courseId))[0].id}`;
   }
@@ -291,13 +277,12 @@ export function createLearn(d) {
   /** Abre, deja como está o cierra el reproductor según la dirección. Devuelve true si está jugando. */
   function sync() {
     const hash = location.hash.replace(/^#\/?/, '');
-    if (!d.state().settings.onboarded || !isPlay(hash)) { if (player) closePlayer(); return false; }
+    if (!L().start || !isPlay(hash)) { if (player) closePlayer(); return false; }
     if (playing === hash) return true;
     closePlayer(); const s = sessionFor(hash);
     if (!s) { d.toast(hash === 'repaso' ? 'No tienes nada que repasar. Vuelve mañana.' : 'Esa lección no existe.'); location.replace('#aprender'); return false; }
     playing = hash; document.title = `${s.title} · Entropía`;
     let root = document.getElementById('player'); if (!root) { root = document.createElement('div'); root.id = 'player'; document.body.append(root); }
-    if (!L().start) set({ ...L(), start: today() });
     s.from = L(); // para contar al final qué ha cambiado desde que se abrió
     player = openPlayer(root, s, { sfx, reduced, go, solved: (n) => set(addProblems(L(), today(), n)), finish: (res, keys) => summary(s, res, keys), connect: () => { d.openSettings(); }, ai: { ready: () => d.ai.ready(), ask: async (history, ctx, signal) => { const k = d.ai.pick(); try { const r = await askTutor({ k, model: k.model, history, ctx: { ...ctx, level: MATH[L().prof.level]?.[0] }, signal }); d.ai.used(k, r.usage); return r.text; } catch (err) { if (err?.usage) d.ai.used(k, err.usage); throw err; } } } });
     return true;
@@ -322,8 +307,8 @@ export function createLearn(d) {
     'learn-connect': () => d.openSettings(),
     'learn-ask-topic': () => { ui.topic = ui.q; ui.q = ''; },
     'learn-custom-del': (el) => { set({ ...L(), custom: L().custom.filter((x) => x.id !== el.dataset.id) }); d.toast('Lección borrada.'); },
-    'learn-onb': (el) => { const o = ui.onb; const isNew = !d.state().settings.onboarded; if (el.dataset.v === 'back') { if (o.step <= (isNew ? 0 : 1)) { if (!isNew) location.hash = '#aprender'; return; } o.step--; } else o.step = Math.min(onbSteps().length, o.step + 1); d.render(); window.scrollTo(0, 0); },
-    'learn-onb-set': (el) => { const o = ui.onb; const { k, v } = el.dataset; if (k === 'areas') o.areas = o.areas.includes(v) ? o.areas.filter((x) => x !== v) : [...o.areas, v]; else if (k === 'habit') o.habit = !o.habit; else o[k] = k === 'motive' ? v : Number(v); d.render(); },
+    'learn-onb': (el) => { const o = ui.onb; const isNew = !L().start; if (el.dataset.v === 'back') { if (o.step <= (isNew ? 0 : 1)) { if (!isNew) location.hash = '#aprender'; return; } o.step--; } else o.step = Math.min(onbSteps().length, o.step + 1); d.render(); window.scrollTo(0, 0); },
+    'learn-onb-set': (el) => { const o = ui.onb; const { k, v } = el.dataset; if (k === 'areas') o.areas = o.areas.includes(v) ? o.areas.filter((x) => x !== v) : [...o.areas, v]; else o[k] = k === 'motive' ? v : Number(v); d.render(); },
     'learn-onb-go': (el) => finishOnb(el.dataset.id),
   };
   const forms = { 'learn-make': (f) => make(f.elements.topic.value.trim()) };
@@ -335,8 +320,8 @@ export function createLearn(d) {
   return {
     actions, forms, sync, isPlay, afterRender, closePlayer, busy: () => !!player,
     sheets: { 'learn-lesson': sheetLesson, 'learn-path': sheetPath },
-    views: { aprender: viewHome, cursos: viewCourses, curso: () => viewCourse(location.hash.split('/')[1]), juegos: viewGames, liga: viewLeague, tu: viewMe, empezar: () => { const l = L(); const o = ui.onb; if (!o.step) { o.step = l.start ? 2 : 1; if (l.start) Object.assign(o, { motive: l.prof.motive || null, areas: l.prof.areas || [], level: l.prof.level ?? 1, goal: l.prefs.goal || 1, habit: !d.hasLearnHabit() }); } return viewStart(); }, welcome: viewStart },
+    views: { aprender: viewHome, cursos: viewCourses, curso: () => viewCourse(location.hash.split('/')[1]), juegos: viewGames, liga: viewLeague, tu: viewMe, empezar: () => { const l = L(); const o = ui.onb; if (!o.step) { o.step = l.start ? 2 : 1; if (l.start) Object.assign(o, { motive: l.prof.motive || null, areas: l.prof.areas || [], level: l.prof.level ?? 1, goal: l.prefs.goal || 1 }); } return viewStart(); }, welcome: viewStart },
     titles: { aprender: 'Aprender', cursos: 'Cursos', curso: 'Curso', juegos: 'Juegos', liga: 'Liga', tu: 'Tú', empezar: 'Empezar' },
-    courses: COURSES, emptyLearn, longDate,
+    courses: COURSES,
   };
 }
