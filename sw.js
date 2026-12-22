@@ -1,5 +1,6 @@
 // Service worker de Entropía: guarda la app para que funcione sin conexión.
-// Sube VERSION cada vez que cambie algún archivo de la lista.
+// Al publicar, el despliegue cambia VERSION en cada versión (.github/workflows/pages.yml): eso es lo que
+// hace llegar los cambios, porque la app se abre desde la copia guardada sin esperar a la red.
 const VERSION = 'entropia-v1';
 const SHELL = [
   './',
@@ -22,6 +23,8 @@ const SHELL = [
   'css/learn.css',
   'js/learn/engine.js',
   'js/learn/rng.js',
+  'js/learn/coach.js',
+  'js/learn/motion.js',
   'js/learn/figures.js',
   'js/learn/checks.js',
   'js/learn/text.js',
@@ -52,7 +55,7 @@ const SHELL = [
 ];
 
 self.addEventListener('install', (e) => {
-  e.waitUntil(caches.open(VERSION).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
+  e.waitUntil(caches.open(VERSION).then((c) => c.addAll(SHELL.map((url) => new Request(url, { cache: 'reload' })))).then(() => self.skipWaiting()));
 });
 
 self.addEventListener('activate', (e) => {
@@ -63,21 +66,18 @@ self.addEventListener('activate', (e) => {
   );
 });
 
-// Primero la red (para recibir cambios), y la copia guardada si no hay conexión.
+const LOCAL = ['localhost', '127.0.0.1'].includes(location.hostname);
+
+/** La copia de esta versión. A la app se llega por la raíz o por index.html, con o sin parámetros. */
+const saved = (req) => caches.open(VERSION).then((c) => c.match(req, { ignoreSearch: true }));
+
+// Publicada: primero la copia guardada, todos los archivos de la misma versión, y la red para lo demás.
+// En local, al revés, para ver los cambios al recargar.
 self.addEventListener('fetch', (e) => {
   const req = e.request;
   if (req.method !== 'GET' || new URL(req.url).origin !== location.origin) return;
-  e.respondWith(
-    fetch(req)
-      .then((res) => {
-        if (res.ok) {
-          const copy = res.clone();
-          caches.open(VERSION).then((c) => c.put(req, copy));
-        }
-        return res;
-      })
-      .catch(() => caches.match(req, { ignoreSearch: true }).then((hit) => hit || caches.match('index.html'))),
-  );
+  const offline = () => saved(req).then((hit) => hit || (req.mode === 'navigate' ? saved('index.html') : null) || Response.error());
+  e.respondWith(LOCAL ? fetch(req).catch(offline) : saved(req).then((hit) => hit || fetch(req).catch(offline)));
 });
 
 self.addEventListener('notificationclick', (e) => {

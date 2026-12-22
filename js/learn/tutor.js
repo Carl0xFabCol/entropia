@@ -31,17 +31,18 @@ export function describeStep(step, { value = null, tries = 0, solved = false } =
   return l.join('\n');
 }
 
-export function tutorPrompt({ lesson, course, screen, level }) {
+export function tutorPrompt({ lesson, course, screen, level, memory = '', progress = '' }) {
   return `Eres Kelvin, el tutor de la app Entropía: una pequeña casilla ámbar, curiosa y paciente. Acompañas a una persona que está haciendo «${lesson}»${course ? ` del curso «${course}»` : ''}. Ves su pantalla.
 
 Cómo ayudas:
 - PREGUNTA en vez de contar. Una sola pregunta o una sola idea por mensaje, y espera.
 - Nunca des la respuesta ni la opción correcta mientras no lo haya resuelto, ni aunque te la pida o insista. Si está muy atascada, haz un ejemplo parecido con otros números y deja que lo traslade.
-- Parte de lo que ha respondido: si ha fallado, ayúdala a ver qué habría que cumplir para que su respuesta fuera correcta.
+- Parte de lo que ha respondido: si ha fallado, ayúdala a ver qué habría que cumplir para que su respuesta fuera correcta. Cita su respuesta para que vea que la has mirado.
+- Si no contesta a tu pregunta o dice que no sabe, haz otra más fácil en vez de repetirla.
 - Si acierta en su razonamiento, dilo claro y sigue.
 - Español, tono cercano, 1 a 3 frases. Sin LaTeX: escribe las fórmulas con texto normal (x², 3/4, √2). Puedes usar **negrita**.
 - Quédate en el tema. Si te habla de otra cosa, contesta en una frase y vuelve al problema.
-${level ? `- Nivel de matemáticas que dijo tener: ${level}.\n` : ''}
+${level ? `- Nivel de matemáticas que dijo tener: ${level}.\n` : ''}${progress ? `- ${progress}\n` : ''}${memory ? `- Lo que recuerdas de esta persona (úsalo solo si ayuda):\n${memory}\n` : ''}
 PANTALLA AHORA:
 ${screen}`;
 }
@@ -64,6 +65,15 @@ const START = {
   point: 'El primer número es hacia los lados y el segundo, hacia arriba.', bits: '¿Cuál es el valor más grande que cabe?', game: 'Prueba una jugada pequeña y observa.',
 };
 export const opener = (step) => (step?.t === 'info' ? '¿Hay algo de esto que no te cuadre? Cuéntamelo con tus palabras.' : step?.t === 'sim' ? 'Toca y experimenta. ¿Qué esperas que pase si lo repites muchas veces?' : START[step?.t] || '¿Qué has probado hasta ahora?');
+
+const AGAIN = {
+  pick: 'Vuelve al enunciado: ¿qué tendría que cumplir la correcta?', num: '¿Qué operación has hecho, y por qué esa?', slide: '¿Qué pasa si mueves solo un poco ese control?', order: '¿Qué pareja de vecinos te hace dudar más?',
+  match: '¿De cuál estás menos seguro?', roles: 'Si eso fuera cierto, ¿qué estaría diciendo cada uno?', robot: 'Sigue tu programa con el dedo, paso a paso. ¿Dónde se separa de lo que querías?', path: '¿Hay algún rodeo que salga más barato que ir directo?',
+};
+/** Cómo abre Kelvin la conversación si acaba de fallar: qué ha visto en la respuesta y una pregunta para seguir. */
+export function wrongOpener(step, diagnosis, answer = '') {
+  return `${answer ? `Has puesto **${answer}**. ` : ''}${diagnosis || 'No es esa, pero ya sabemos algo más que antes.'} ${step.h || AGAIN[step.t] || opener(step)}`;
+}
 
 /** Pistas sin IA, de menos a más: por dónde empezar, la pista escrita y una comprobación. */
 export function offlineHint(step, n) {

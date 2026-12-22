@@ -1,6 +1,6 @@
 {
   "name": "entropia",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "private": true,
   "description": "Entropía: aprende resolviendo y enciende una casilla cada día. PWA de cursos interactivos y minijuegos con un tutor de IA.",
   "type": "module",

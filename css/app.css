@@ -160,16 +160,21 @@ nav.tabs {
   position: fixed; left: 0; right: 0; bottom: 0; z-index: 6;
   height: calc(var(--nav-h) + env(safe-area-inset-bottom)); padding-bottom: env(safe-area-inset-bottom);
   border-top: 1px solid var(--line);
-  background: color-mix(in srgb, var(--bg) 92%, transparent);
-  backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+  background: var(--bg);
 }
-nav.tabs .inner { max-width: 520px; margin: 0 auto; height: var(--nav-h); display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); }
+nav.tabs .inner { position: relative; max-width: 520px; margin: 0 auto; height: var(--nav-h); display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); }
 nav.tabs a {
   display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px;
   font-size: 11px; color: var(--muted); text-decoration: none;
 }
 nav.tabs a[aria-current='page'] { color: var(--amber); font-weight: 600; }
 nav.tabs svg { width: 22px; height: 22px; }
+nav.tabs a svg { position: relative; transition: transform 0.25s cubic-bezier(.3,1.6,.5,1); }
+nav.tabs a[aria-current='page'] svg { transform: translateY(-1px) scale(1.08); }
+nav.tabs .tab-ia .kelvin { width: 34px; height: 34px; margin: -7px 0 -5px; }
+/* Marca de la pestaña abierta: se desliza de una a otra. */
+.tab-mark { position: absolute; top: 0; left: 0; width: 25%; height: 100%; pointer-events: none; transform: translateX(calc(var(--tab, 0) * 100%)); transition: transform 0.36s cubic-bezier(.2,.9,.25,1); }
+.tab-mark::before { content: ''; position: absolute; left: 50%; top: 0; width: 44px; height: 3px; margin-left: -22px; border-radius: 0 0 3px 3px; background: var(--amber); }
 
 /* ——— Hoja inferior ——— */
 .sheet-backdrop {
@@ -182,9 +187,15 @@ nav.tabs svg { width: 22px; height: 22px; }
   background: var(--bg); border: 1px solid var(--line); border-bottom: 0;
   border-radius: 20px 20px 0 0;
   padding: 12px 20px calc(24px + env(safe-area-inset-bottom));
-  animation: up 0.25s cubic-bezier(.2,.8,.2,1);
+  animation: up 0.28s cubic-bezier(.2,.8,.2,1); overscroll-behavior: contain;
 }
-.sheet .grab { width: 40px; height: 4px; border-radius: 2px; background: var(--line-2); margin: 0 auto 12px; }
+.sheet-backdrop.still, .still .sheet { animation: none; }
+.sheet-backdrop.closing { animation: fade 0.2s ease-in reverse both; pointer-events: none; }
+.closing .sheet { animation: down 0.2s ease-in both; }
+@keyframes down { to { transform: translateY(100%); } }
+/* La zona que se arrastra es mayor que la rayita que se ve. */
+.sheet .grab { width: 120px; height: 28px; margin: -12px auto 0; display: flex; align-items: center; justify-content: center; touch-action: none; cursor: grab; }
+.sheet .grab::before { content: ''; width: 40px; height: 4px; border-radius: 2px; background: var(--line-2); }
 .sheet h2 { margin: 0 0 16px; font-family: var(--display); font-size: 22px; font-weight: 600; }
 .sheet form { display: flex; flex-direction: column; gap: 18px; }
 @keyframes fade { from { opacity: 0; } }
@@ -213,8 +224,12 @@ select.input { appearance: none; background-image: linear-gradient(45deg, transp
 .toast {
   position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(var(--nav-h) + 90px + env(safe-area-inset-bottom));
   background: var(--text); color: var(--bg); padding: 10px 16px; border-radius: 12px; font-size: 14px; font-weight: 500;
-  z-index: 30; animation: fade 0.2s; max-width: calc(100% - 40px);
+  z-index: 30; animation: toast 2.8s both; max-width: calc(100% - 40px);
 }
+@keyframes toast { 0% { opacity: 0; transform: translate(-50%, 14px) scale(0.96); } 7%, 92% { opacity: 1; transform: translate(-50%, 0); } 100% { opacity: 0; transform: translate(-50%, 8px); } }
+
+/* Mientras carga: Kelvin, para no ver la pantalla vacía. */
+.boot { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
@@ -256,10 +271,19 @@ select.input { appearance: none; background-image: linear-gradient(45deg, transp
 
 .chat-screen { padding-bottom: calc(var(--nav-h) + 110px + env(safe-area-inset-bottom)); gap: 16px; }
 
-.ai-intro .chips .chip { height: auto; min-height: 36px; padding: 8px 14px; text-align: left; }
+.ch-hero { display: flex; flex-direction: column; align-items: center; gap: 14px; padding-top: 28px; text-align: center; }
+.ch-hero h2 { margin: 8px 0 0; font-family: var(--display); font-size: 30px; font-weight: 600; line-height: 1.1; letter-spacing: -0.02em; text-wrap: balance; }
+.ch-hero .lead { margin: 0; max-width: 380px; font-size: 16px; line-height: 1.5; color: var(--muted); text-wrap: pretty; }
+.ch-hero .btn.big { width: 100%; max-width: 340px; }
+.ideas { width: 100%; display: flex; flex-direction: column; gap: 8px; margin: 10px 0 4px; }
+.idea { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 54px; padding: 12px 16px; border-radius: 14px; border: 1px solid var(--line-2); background: var(--surface); text-align: left; font-weight: 500; line-height: 1.3; }
+.idea svg { flex-shrink: 0; color: var(--dim); }
 
 .msgs { display: flex; flex-direction: column; gap: 12px; }
 .msg { max-width: 88%; font-size: 15px; line-height: 1.5; overflow-wrap: anywhere; }
+.msg.new { animation: msg-in 0.3s cubic-bezier(.2,.8,.2,1) backwards; }
+.msg.user.new { transform-origin: 100% 100%; }
+@keyframes msg-in { from { opacity: 0; transform: translateY(12px) scale(0.97); } }
 .msg p { margin: 0 0 8px; }
 .msg p:last-child { margin-bottom: 0; }
 .msg ul, .msg ol { margin: 0 0 8px; padding-left: 20px; }
@@ -310,7 +334,7 @@ select.input { appearance: none; background-image: linear-gradient(45deg, transp
 .chat-screen { padding-top: 0; }
 .chat-top {
   position: sticky; top: 0; z-index: 4; margin: 0 -20px; padding: calc(12px + env(safe-area-inset-top)) 20px 12px;
-  background: color-mix(in srgb, var(--bg) 95%, transparent); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+  background: var(--bg);
   border-bottom: 1px solid var(--line); display: flex; flex-direction: column; gap: 10px;
 }
 .chat-title { display: flex; align-items: center; gap: 10px; }

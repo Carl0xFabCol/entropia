@@ -431,7 +431,7 @@ export const FIGS = {
       if (ch === '*' && !got.includes(`${x},${y}`)) s += poly([[px + z / 2, py + z * 0.26], [px + z * 0.7, py + z / 2], [px + z / 2, py + z * 0.74], [px + z * 0.3, py + z / 2]], C2, C2, 1);
       if (ch === 'S' && !pos) pos = [x, y];
     }));
-    if (pos) { const cx = x0 + pos[0] * z + z / 2; const cy = pos[1] * z + z / 2; const q = z * 0.3; s += `<g transform="translate(${r1(cx)} ${r1(cy)}) rotate(${dir * 90})">${rect(-q, -q, 2 * q, 2 * q, 'var(--amber)', 6)}${path(`M${r1(q * 0.15)} ${r1(-q * 0.45)}L${r1(q * 0.65)} 0L${r1(q * 0.15)} ${r1(q * 0.45)}`, '#0E0D0C', 3)}</g>`; }
+    if (pos) { const cx = x0 + pos[0] * z + z / 2; const cy = pos[1] * z + z / 2; const q = z * 0.3; s += `<g class="bot" transform="translate(${r1(cx)} ${r1(cy)}) rotate(${dir * 90})">${rect(-q, -q, 2 * q, 2 * q, 'var(--amber)', 6)}${path(`M${r1(q * 0.15)} ${r1(-q * 0.45)}L${r1(q * 0.65)} 0L${r1(q * 0.15)} ${r1(q * 0.45)}`, '#0E0D0C', 3)}</g>`; }
     return svg(320, R * z, s, 'Tablero del robot');
   },
 
