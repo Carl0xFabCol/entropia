@@ -81,13 +81,13 @@ export const SIMS = {
   gas(host, s, { rand, ran }) {
     const N = s.n || 60; let ps; let wall; let raf = null; let left = N; let t = 0;
     host.innerHTML = `<canvas class="w-canvas" width="640" height="280" role="img" aria-label="Caja con partículas en movimiento"></canvas><p class="w-out" aria-live="off"></p>${btns([['open', 'Quitar la pared', 1], ['reset', 'Empezar de nuevo']])}`;
-    const cv = host.querySelector('canvas'); const g = cv.getContext('2d'); const css = (k) => getComputedStyle(host).getPropertyValue(k).trim();
+    const cv = host.querySelector('canvas'); const g = cv.getContext('2d'); const style = getComputedStyle(host); const css = (k) => style.getPropertyValue(k).trim(); let last = 0;
     const reset = () => { wall = true; t = 0; ps = Array.from({ length: N }, () => { const a = rand.next() * 6.283; return { x: 20 + rand.next() * 280, y: 20 + rand.next() * 240, vx: Math.cos(a) * 3.2, vy: Math.sin(a) * 3.2 }; }); };
-    const frame = () => {
+    const frame = (now) => {
       if (!host.isConnected) { raf = null; return; }
-      t++;
+      t++; const k = Math.min(3, last ? (now - last) / 16.7 : 1); last = now; // misma velocidad a 60 que a 120 Hz
       for (const p of ps) {
-        const px = p.x; p.x += p.vx; p.y += p.vy;
+        const px = p.x; p.x += p.vx * k; p.y += p.vy * k;
         if (p.x < 8 || p.x > 632) { p.vx *= -1; p.x = Math.max(8, Math.min(632, p.x)); }
         if (p.y < 8 || p.y > 272) { p.vy *= -1; p.y = Math.max(8, Math.min(272, p.y)); }
         if (wall && (px - 320) * (p.x - 320) <= 0) { p.vx *= -1; p.x = px; }
@@ -95,7 +95,7 @@ export const SIMS = {
       left = ps.filter((p) => p.x < 320).length;
       g.clearRect(0, 0, 640, 280); g.strokeStyle = css('--line-2'); g.lineWidth = 3; g.strokeRect(2, 2, 636, 276);
       g.beginPath(); g.setLineDash(wall ? [] : [6, 10]); g.moveTo(320, 2); g.lineTo(320, 278); g.stroke(); g.setLineDash([]);
-      for (const p of ps) { g.beginPath(); g.arc(p.x, p.y, 7, 0, 7); g.fillStyle = css('--c'); g.fill(); }
+      g.fillStyle = css('--c'); g.beginPath(); for (const p of ps) { g.moveTo(p.x + 7, p.y); g.arc(p.x, p.y, 7, 0, 7); } g.fill();
       if (t % 12 === 0) host.querySelector('.w-out').innerHTML = `Izquierda <b>${left}</b> · derecha <b>${N - left}</b>`;
       raf = requestAnimationFrame(frame);
     };

@@ -6,6 +6,7 @@ import { runRobot, progSize, bitsValue, optText } from './checks.js';
 import { SIMS } from './sims.js';
 import { GAMES } from './games.js';
 import { md, inline, esc } from './text.js';
+import { flip, glide } from './motion.js';
 
 const el = (html) => { const t = document.createElement('template'); t.innerHTML = html.trim(); return t.content.firstElementChild; };
 const on = (host, sel, fn, type = 'click') => host.addEventListener(type, (e) => { const t = e.target.closest(sel); if (t && host.contains(t) && !t.disabled) fn(t, e); });
@@ -62,14 +63,16 @@ const W = {
       if (out) out.innerHTML = inline(s.out(v));
       s.vars.forEach((x) => { const inp = host.querySelector(`[data-k="${x.k}"]`); inp.value = v[x.k]; inp.style.setProperty('--at', `${((v[x.k] - x.min) / (x.max - x.min)) * 100}%`); inp.closest('label').querySelector('output').textContent = x.show ? x.show(v[x.k]) : `${fmt(v[x.k])}${x.unit || ''}`; });
     };
-    host.addEventListener('input', (e) => { const k = e.target.dataset?.k; if (!k) return; v[k] = Number(e.target.value); touched = true; paint(); change(); });
+    // Al arrastrar llegan muchos avisos por fotograma: se dibuja una sola vez.
+    let wait = 0; const soon = () => { if (!wait) wait = requestAnimationFrame(() => { wait = 0; paint(); }); };
+    host.addEventListener('input', (e) => { const k = e.target.dataset?.k; if (!k) return; v[k] = Number(e.target.value); touched = true; soon(); change(); });
     paint();
     return { get: () => ({ ...v }), ready: () => touched, set: (x) => { Object.assign(v, x); touched = true; paint(); }, lock: () => host.querySelectorAll('input').forEach((i) => { i.disabled = true; }), unlock: () => host.querySelectorAll('input').forEach((i) => { i.disabled = false; }) };
   },
 
   order(host, s, { change, rand }) {
     let v = scramble(s.items.length, rand).map((i) => s.items[i]); let locked = false; let sel = null; let moved = false;
-    const paint = () => { host.innerHTML = `${s.ends ? `<p class="w-ends"><span>${esc(s.ends[0])}</span></p>` : ''}<ol class="w-order">${v.map((t, i) => `<li><button type="button" class="w-item ${sel === i ? 'sel' : ''}" data-i="${i}" aria-pressed="${sel === i}"><i class="grip" aria-hidden="true"></i><span>${inline(t)}</span></button></li>`).join('')}</ol>${s.ends ? `<p class="w-ends"><span>${esc(s.ends[1])}</span></p>` : ''}<p class="w-note">Arrastra, o toca dos para intercambiarlas</p>`; };
+    const paint = () => flip(host, () => { host.innerHTML = `${s.ends ? `<p class="w-ends"><span>${esc(s.ends[0])}</span></p>` : ''}<ol class="w-order">${v.map((t, i) => `<li><button type="button" class="w-item ${sel === i ? 'sel' : ''}" data-i="${i}" data-f="${esc(t)}" aria-pressed="${sel === i}"><i class="grip" aria-hidden="true"></i><span>${inline(t)}</span></button></li>`).join('')}</ol>${s.ends ? `<p class="w-ends"><span>${esc(s.ends[1])}</span></p>` : ''}<p class="w-note">Arrastra, o toca dos para intercambiarlas</p>`; });
     let drag = null;
     on(host, '.w-item', (b) => {
       if (locked || drag?.done) return;
@@ -108,12 +111,12 @@ const W = {
 
   sort(host, s, { change, rand }) {
     const v = s.items.map(() => null); const order = rand.shuffle(s.items.map((_, i) => i)); let sel = null; let locked = false;
-    const chip = (i) => `<button type="button" class="w-chip ${sel === i ? 'sel' : ''}" data-i="${i}">${inline(s.items[i][0])}</button>`;
-    const paint = () => {
+    const chip = (i) => `<button type="button" class="w-chip ${sel === i ? 'sel' : ''}" data-i="${i}" data-f="${i}">${inline(s.items[i][0])}</button>`;
+    const paint = () => flip(host, () => {
       const pool = order.filter((i) => v[i] === null);
       if (sel === null && pool.length) sel = pool[0];
       host.innerHTML = `<div class="w-pool">${pool.map(chip).join('') || '<span class="w-note">Todo colocado. Toca una para cambiarla.</span>'}</div><div class="w-bins" style="--n:${s.groups.length}">${s.groups.map((g, k) => `<div class="w-bin" data-g="${k}" role="button" tabindex="0" aria-label="Poner en ${esc(g)}"><strong>${inline(g)}</strong><div>${order.filter((i) => v[i] === k).map(chip).join('')}</div></div>`).join('')}</div>`;
-    };
+    });
     on(host, '.w-chip', (b, e) => { if (locked) return; e.stopPropagation(); const i = Number(b.dataset.i); if (v[i] !== null) { v[i] = null; } sel = i; paint(); change(); });
     const put = (b) => { if (locked || sel === null) return; v[sel] = Number(b.dataset.g); sel = null; paint(); change(); };
     host.addEventListener('click', (e) => { if (e.target.closest('.w-chip')) return; const b = e.target.closest('.w-bin'); if (b) put(b); });
@@ -124,11 +127,11 @@ const W = {
 
   fill(host, s, { change, rand }) {
     const toks = rand.shuffle([...s.a, ...(s.extra || [])]); let v = s.a.map(() => null); let locked = false; let slot = 0;
-    const paint = () => {
+    const paint = () => flip(host, () => {
       const parts = esc(s.text).split('___');
-      const body = parts.map((p, k) => (k < parts.length - 1 ? `${p}<button type="button" class="w-slot ${v[k] === null ? 'void' : ''} ${slot === k ? 'sel' : ''}" data-s="${k}" aria-label="Hueco ${k + 1}${v[k] !== null ? `: ${esc(toks[v[k]])}` : ': vacío'}">${v[k] === null ? '&nbsp;' : esc(toks[v[k]])}</button>` : p)).join('');
-      host.innerHTML = `<div class="w-fill ${s.mono ? 'mono' : ''}">${body}</div><div class="w-pool">${toks.map((t, j) => `<button type="button" class="w-chip ${s.mono ? 'mono' : ''}" data-j="${j}" ${v.includes(j) ? 'disabled' : ''}>${esc(t)}</button>`).join('')}</div>`;
-    };
+      const body = parts.map((p, k) => (k < parts.length - 1 ? `${p}<button type="button" class="w-slot ${v[k] === null ? 'void' : ''} ${slot === k ? 'sel' : ''}" data-s="${k}" ${v[k] === null ? '' : `data-f="${v[k]}"`} aria-label="Hueco ${k + 1}${v[k] !== null ? `: ${esc(toks[v[k]])}` : ': vacío'}">${v[k] === null ? '&nbsp;' : esc(toks[v[k]])}</button>` : p)).join('');
+      host.innerHTML = `<div class="w-fill ${s.mono ? 'mono' : ''}">${body}</div><div class="w-pool">${toks.map((t, j) => `<button type="button" class="w-chip ${s.mono ? 'mono' : ''}" data-j="${j}" ${v.includes(j) ? 'disabled' : `data-f="${j}"`}>${esc(t)}</button>`).join('')}</div>`;
+    });
     on(host, '[data-j]', (b) => { if (locked) return; if (v[slot] !== null || slot < 0) slot = v.indexOf(null); if (slot < 0) return; v[slot] = Number(b.dataset.j); slot = v.indexOf(null); paint(); change(); });
     on(host, '[data-s]', (b) => { if (locked) return; slot = Number(b.dataset.s); v[slot] = null; paint(); change(); });
     paint();
@@ -139,12 +142,14 @@ const W = {
     let v = [...(s.start || [])]; let locked = false; let paintMode = null;
     host.innerHTML = `<div class="w-cells" style="--cols:${s.c}">${Array.from({ length: s.r * s.c }, (_, i) => `<button type="button" data-i="${i}" aria-pressed="false" aria-label="Casilla ${i + 1}">${s.labels?.[i] !== undefined ? esc(s.labels[i]) : ''}</button>`).join('')}</div>${s.count ? '<p class="w-out"></p>' : ''}`;
     const paint = () => { host.querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', v.includes(Number(b.dataset.i)))); if (s.count) host.querySelector('.w-out').innerHTML = inline(s.count(v.length)); };
-    const flip = (i, want) => { const has = v.includes(i); if (want === has) return; v = has ? v.filter((x) => x !== i) : [...v, i]; paint(); change(); };
-    host.addEventListener('pointerdown', (e) => { const b = e.target.closest('button'); if (!b || locked) return; e.preventDefault(); const i = Number(b.dataset.i); paintMode = !v.includes(i); flip(i, paintMode); });
-    host.addEventListener('pointermove', (e) => { if (paintMode === null) return; const b = document.elementFromPoint(e.clientX, e.clientY)?.closest?.('[data-i]'); if (b && host.contains(b)) flip(Number(b.dataset.i), paintMode); });
+    const mark = (i, want) => { const has = v.includes(i); if (want === has) return; v = has ? v.filter((x) => x !== i) : [...v, i]; paint(); change(); };
+    const turn = (b) => { const i = Number(b.dataset.i); mark(i, !v.includes(i)); };
+    host.addEventListener('pointerdown', (e) => { const b = e.target.closest('button'); if (!b || locked) return; e.preventDefault(); const i = Number(b.dataset.i); paintMode = !v.includes(i); mark(i, paintMode); });
+    host.addEventListener('pointermove', (e) => { if (paintMode === null) return; const b = document.elementFromPoint(e.clientX, e.clientY)?.closest?.('[data-i]'); if (b && host.contains(b)) mark(Number(b.dataset.i), paintMode); });
     const up = () => { paintMode = null; };
     host.addEventListener('pointerup', up); host.addEventListener('pointercancel', up); host.addEventListener('pointerleave', up);
-    host.addEventListener('keydown', (e) => { const b = e.target.closest('[data-i]'); if (b && !locked && (e.key === ' ' || e.key === 'Enter')) { e.preventDefault(); e.stopPropagation(); flip(Number(b.dataset.i), !v.includes(Number(b.dataset.i))); } });
+    host.addEventListener('click', (e) => { const b = e.detail === 0 && e.target.closest('[data-i]'); if (b && !locked) turn(b); }); // lectores de pantalla: clic sin puntero
+    host.addEventListener('keydown', (e) => { const b = e.target.closest('[data-i]'); if (b && !locked && (e.key === ' ' || e.key === 'Enter')) { e.preventDefault(); e.stopPropagation(); turn(b); } });
     paint();
     return { get: () => v, ready: () => v.length > 0, set: (x) => { v = [...x]; paint(); }, lock: () => { locked = true; }, unlock: () => { locked = false; } };
   },
@@ -206,7 +211,7 @@ const W = {
     }).join('');
     host.innerHTML = '<div class="w-live"></div><div class="w-code"></div>';
     const live = host.querySelector('.w-live'); const code = host.querySelector('.w-code');
-    const show = (f = {}) => { live.innerHTML = figure(['maze', { map: s.map, dir: 0, ...f }]); };
+    let spot = null; const show = (f = {}, slide = false) => { live.innerHTML = figure(['maze', { map: s.map, dir: 0, ...f }]); spot = glide(live, slide ? spot : null, 200); };
     const paint = () => {
       const n = progSize(prog);
       code.innerHTML = `<div class="w-prog">${rows(prog, []) || '<span class="w-note">Tu programa está vacío. Añade bloques.</span>'}</div>
@@ -215,7 +220,7 @@ const W = {
         <div class="w-ops"><button type="button" class="btn sm" data-run ${prog.length ? '' : 'disabled'}>▶ Probar</button><span class="w-note ${n > s.max ? 'over' : ''}">${n} de ${s.max} bloques</span></div>`;
     };
     const stop = () => { clearInterval(timer); timer = null; };
-    const play = () => { stop(); const { trace } = runRobot(s.map, prog); let i = 0; show({ at: [trace[0].x, trace[0].y], dir: trace[0].d }); timer = setInterval(() => { i++; if (i >= trace.length || !host.isConnected) { stop(); return; } const t = trace[i]; if (t.crash) { live.classList.add('shake'); setTimeout(() => live.classList.remove('shake'), 400); sfx('no'); } else sfx('tick'); show({ at: [t.x, t.y], dir: t.d, got: t.got }); }, 220); };
+    const play = () => { stop(); const { trace } = runRobot(s.map, prog); let i = 0; show({ at: [trace[0].x, trace[0].y], dir: trace[0].d }); timer = setInterval(() => { i++; if (i >= trace.length || !host.isConnected) { stop(); return; } const t = trace[i]; if (t.crash) { live.classList.add('shake'); setTimeout(() => live.classList.remove('shake'), 400); sfx('no'); } else sfx('tick'); show({ at: [t.x, t.y], dir: t.d, got: t.got }, true); }, 220); };
     on(code, '[data-add]', (b) => { if (locked) return; const a = b.dataset.add; const item = a === 'rep' ? ['rep', 3, []] : ['if', 'while'].includes(a) ? [a, []] : a; const list = listAt(into); list.push(item); if (Array.isArray(item)) into = [...into, list.length - 1]; stop(); show(); paint(); change(); });
     on(code, '[data-del]', (b) => { if (locked) return; const p = b.dataset.del.split('.').map(Number); const i = p.pop(); listAt(p).splice(i, 1); into = []; stop(); show(); paint(); change(); });
     on(code, '[data-into]', (b) => { if (locked) return; const p = b.dataset.into.split('.').map(Number); into = into.join('.') === p.join('.') ? p.slice(0, -1) : p; paint(); });
@@ -252,7 +257,7 @@ const W = {
     const paint = () => { host.innerHTML = `<div class="w-bits">${v.map((b, i) => `<button type="button" data-i="${i}" aria-pressed="${!!b}" aria-label="Bit de valor ${2 ** (s.n - 1 - i)}"><small>${2 ** (s.n - 1 - i)}</small><b>${b}</b></button>`).join('')}</div><p class="w-out">Vale <b>${bitsValue(v)}</b></p>`; };
     on(host, '[data-i]', (b) => { if (locked) return; const i = Number(b.dataset.i); v[i] = v[i] ? 0 : 1; touched = true; paint(); change(); });
     paint();
-    return { get: () => [...v], ready: () => touched, set: (x) => { v = [...x]; paint(); }, lock: () => { locked = true; }, unlock: () => { locked = false; } };
+    return { get: () => [...v], ready: () => touched, set: (x) => { v = [...x]; touched = true; paint(); }, lock: () => { locked = true; }, unlock: () => { locked = false; } };
   },
 
   sim(host, s, { change, rand }) {
@@ -262,9 +267,10 @@ const W = {
   },
 
   game(host, s, { change, rand, sfx, submit }) {
-    let won = false; const g = GAMES[s.game];
-    const start = () => { host.innerHTML = '<div class="w-game"></div>'; g.play(host.firstElementChild, { cfg: s.cfg || g.make(s.level || 1, rand), rand, sfx, onWin: () => { if (won) return; won = true; change(); submit(); }, onLose: (msg) => { sfx('no'); host.append(el(`<div class="w-lost"><p>${esc(msg || 'Esta vez no.')}</p><button type="button" class="btn sm" data-again>Otra vez</button></div>`)); } }); };
-    on(host, '[data-again]', start);
+    let won = false; const g = GAMES[s.game]; let cfg = s.cfg || g.make(s.level || 1, rand);
+    const start = () => { host.innerHTML = '<div class="w-game"></div>'; g.play(host.firstElementChild, { cfg, rand, sfx, onWin: () => { if (won) return; won = true; change(); submit(); }, onLose: (msg) => { sfx('no'); host.append(el(`<div class="w-lost"><p>${esc(msg || 'Esta vez no.')}</p><button type="button" class="btn sm" data-again>Otra vez</button></div>`)); } }); };
+    // Al perder se enseña la solución: la siguiente partida es igual de difícil, pero con otro secreto.
+    on(host, '[data-again]', () => { if (g.again) cfg = g.again(cfg, rand); start(); });
     start();
     return { get: () => won, ready: () => won, set() {}, lock() {}, unlock() {} };
   },

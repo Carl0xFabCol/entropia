@@ -5,7 +5,7 @@ import { uid } from './store.js';
 import { icons } from './icons.js';
 import { providerIcons } from './provider-icons.js';
 import { kelvin } from './learn/kelvin.js';
-import { esc, plural } from './learn/text.js';
+import { esc, md, plural } from './learn/text.js';
 import { PROVIDERS, providerName, detectProvider, maskKey, loadAi, saveAi, currentPick, preferredModel, addUsage, usageSummary } from './ai-keys.js';
 import { listModels, isFree, toolOnly } from './ai-providers.js';
 import { MAX_SECONDS, canRecord, pickTranscriber, voiceAvailable, startRecording, transcribeBlob, startDictation } from './ai-voice.js';
@@ -13,7 +13,7 @@ import { runAgent } from './ai-agent.js';
 import { specialties, dueForCheck, checkModel, healthKey } from './ai-models.js';
 import { archiveCurrent, resumeSession, renameSession, deleteSession, sessionList, matchesSession, addMemory, removeMemory, editMemory, memoryBlock, MEMORY_LEN } from './ai-sessions.js';
 
-let host = null; // { render, renderSheet, openSheet, closeSheet, sheet, route, nav, toast, busy, progress, courses }
+let host = null; // { render, renderSheet, openSheet, closeSheet, sheet, route, nav, toast, busy, progress, courses, ideas }
 export const initChat = (h) => { host = h; };
 const render = () => host.render();
 const renderSheet = () => host.renderSheet();
@@ -28,6 +28,7 @@ let ai = loadAi();
 const ui = {
   aiDraft: loadDraft(), aiBusy: false, aiUnread: false, aiAbort: null, aiKeyEdit: null, aiKeyDel: null, aiScroll: false, aiRec: null, aiTranscribing: false,
   aiProv: '', aiOnlyFree: false, aiOnlyActive: false, aiMaintaining: false, aiMaintainedAt: 0,
+  aiSeen: null, // mensajes ya vistos: solo los nuevos entran con animación
 };
 
 /** Lo que necesita el tutor de las lecciones para usar la misma clave. */
@@ -35,7 +36,16 @@ export const chatAi = {
   ready: () => !!currentPick(ai),
   pick: () => { const p = currentPick(ai); return p && { ...keyById(p.keyId), model: p.model }; },
   used: (k, usage) => { ai = addUsage(ai, { provider: k.provider, model: k.model, ...usage }); saveAi(ai); },
+  memory: () => memoryBlock(ai.memory),
 };
+
+/** ¿Hay una respuesta, una grabación o una transcripción en marcha? */
+export const chatBusy = () => !!(ui.aiBusy || ui.aiRec || ui.aiTranscribing);
+
+/** Al cerrar una hoja, los «toca otra vez para borrar» vuelven a su estado inicial. */
+export function disarmChat() {
+  Object.assign(ui, { aiKeyDel: null, aiMemClear: false, aiSessDel: null });
+}
 
 /** Otra pestaña ha cambiado lo guardado: se vuelve a leer, salvo que haya una respuesta en camino. */
 export function reloadChat() {
@@ -366,39 +376,21 @@ async function saveKeyEdit(form) {
   toast('Clave guardada.');
 }
 
-/** Markdown mínimo y seguro: negrita, cursiva, código, listas y párrafos. */
-function md(text) {
-  const inline = (t) => esc(t)
-    .replace(/`([^`]+)`/g, '<code>$1</code>')
-    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
-    .replace(/(^|[^*])\*([^*\s][^*]*)\*/g, '$1<em>$2</em>');
-  return String(text || '').trim().split(/\n{2,}/).map((block) => {
-    const lines = block.split('\n');
-    if (lines.every((l) => /^\s*([-*•]|\d+[.)])\s+/.test(l))) {
-      const ordered = /^\s*\d/.test(lines[0]);
-      const items = lines.map((l) => `<li>${inline(l.replace(/^\s*([-*•]|\d+[.)])\s+/, ''))}</li>`).join('');
-      return ordered ? `<ol>${items}</ol>` : `<ul>${items}</ul>`;
-    }
-    const h = block.match(/^#{1,4}\s+(.*)$/);
-    if (h && lines.length === 1) return `<p><strong>${inline(h[1])}</strong></p>`;
-    return `<p>${lines.map(inline).join('<br>')}</p>`;
-  }).join('');
-}
-
-function messageHtml(m) {
+function messageHtml(m, i) {
+  const cls = ui.aiSeen !== null && i >= ui.aiSeen ? 'new' : '';
   if (m.role === 'user') {
     // Sin respuesta (se cerró la app o se paró a mitad): se puede volver a pedir.
     const orphan = ai.chat[ai.chat.length - 1]?.id === m.id && !ui.aiBusy;
-    return `<div class="msg user">${esc(m.text).replace(/\n/g, '<br>')}</div>${orphan ? '<div class="msg-retry"><span class="hint">Sin respuesta.</span><button type="button" class="btn sm" data-act="ai-retry-last">Pedir respuesta</button></div>' : ''}`;
+    return `<div class="msg user ${cls}">${esc(m.text).replace(/\n/g, '<br>')}</div>${orphan ? '<div class="msg-retry"><span class="hint">Sin respuesta.</span><button type="button" class="btn sm" data-act="ai-retry-last">Pedir respuesta</button></div>' : ''}`;
   }
   if (m.role === 'error') {
     const last = ai.chat[ai.chat.length - 1]?.id === m.id;
-    return `<div class="msg err" role="alert">${esc(m.text)}${last && !ui.aiBusy ? `<div><button type="button" class="btn sm" data-act="ai-retry" data-m="${m.id}">Reintentar</button></div>` : ''}</div>`;
+    return `<div class="msg err ${cls}" role="alert">${esc(m.text)}${last && !ui.aiBusy ? `<div><button type="button" class="btn sm" data-act="ai-retry" data-m="${m.id}">Reintentar</button></div>` : ''}</div>`;
   }
   // En conversaciones de versiones anteriores hay respuestas que solo eran tarjetas de cambios.
   if (!m.text && !m.memories?.length) return '';
   return `
-    <div class="msg bot">
+    <div class="msg bot ${cls}">
       ${m.text ? md(m.text) : ''}
       ${(m.memories || []).map(memoryNote).join('')}
     </div>`;
@@ -631,10 +623,10 @@ function syncComposerButtons(input) {
 function afterIaRender(focused, y) {
   const input = document.getElementById('ai-input');
   if (input) growInput(input);
-  if (ui.aiScroll) {
+  if (ui.aiScroll || (y === null && ai.chat.length)) {
     ui.aiScroll = false;
     requestAnimationFrame(() => window.scrollTo(0, document.documentElement.scrollHeight));
-  } else window.scrollTo(0, y);
+  } else window.scrollTo(0, y || 0);
   if (focused && input) {
     input.focus({ preventScroll: true });
     input.setSelectionRange(input.value.length, input.value.length);
@@ -737,31 +729,26 @@ export function aiSection() {
       <span class="body"><span class="name">Lo que recuerda Kelvin</span><span class="meta">${ai.memory?.length ? plural(ai.memory.length, 'recuerdo', 'recuerdos') : 'Nada todavía'}</span></span>
     </button></div>
     ${usageSection()}
-    <p class="hint">Las claves, las conversaciones y la memoria se guardan solo en este dispositivo. Al hablar con Kelvin, la conversación, su memoria y un resumen de tu progreso se envían al proveedor que elijas; nada pasa por servidores de Entropía. Cada proveedor cobra el uso en tu cuenta.</p>
+    <p class="hint">Las claves, las conversaciones y la memoria se guardan solo en este dispositivo. Al hablar con Kelvin, en el chat o en una lección, la conversación, su memoria y un resumen de tu progreso se envían al proveedor que elijas; nada pasa por servidores de Entropía. Cada proveedor cobra el uso en tu cuenta.</p>
   </div>`;
 }
 
-const SUGGESTIONS = [
-  'Explícame qué es una derivada con un ejemplo',
-  '¿Qué curso me recomiendas ahora?',
-  'Ponme un acertijo de lógica',
-  '¿Por qué el cielo es azul?',
-];
+/** Kelvin en grande: así se abre el chat cuando aún no habéis hablado. */
+const hero = (title, body) => `<section class="ch-hero">${kelvin('hola', 132, true)}<h2>${title}</h2>${body}</section>`;
 
 export function viewIa() {
   const pick = currentPick(ai);
   const k = pick && keyById(pick.keyId);
   let body;
   if (!pick) {
-    body = `<div class="card empty"><p>Para hablar con Kelvin, añade en Ajustes una clave de OpenRouter, Claude, OpenAI o Google AI Studio. Verás cuáles tienen modelos gratis. Mientras tanto, en las lecciones ya te doy pistas.</p>
-      <button type="button" class="btn primary" data-act="settings-ai">Añadir una clave</button></div>`;
+    body = hero('Hola, soy Kelvin', `<p class="lead">En las lecciones ya estoy contigo: miro lo que respondes y te doy pistas. Para conversar necesito una clave de IA.</p>
+      <button type="button" class="btn big primary" data-act="settings-ai">Añadir una clave</button>
+      <p class="hint">Sirve la de OpenRouter, Claude, OpenAI o Google AI Studio. Verás cuáles tienen modelos gratis.</p>
+      <a class="btn big ghost" href="#aprender">Seguir aprendiendo</a>`);
   } else {
-    const intro = ai.chat.length ? '' : `
-      <div class="card stack ai-intro">
-        <p style="margin:0">Pregúntale lo que quieras entender: te hará pensar antes de contártelo. Sabe cómo vas en los cursos y recuerda lo importante de una conversación a otra.</p>
-        <p class="hint">Lo que escribes, su memoria y un resumen de tu progreso se envían a ${esc(providerName(k.provider))} con tu clave.</p>
-        <div class="chips">${SUGGESTIONS.map((t) => `<button type="button" class="chip" data-act="ai-suggest" data-text="${esc(t)}">${esc(t)}</button>`).join('')}</div>
-      </div>`;
+    const intro = ai.chat.length ? '' : hero('¿Qué quieres entender hoy?', `<p class="lead">Sé cómo vas en los cursos y me acuerdo de lo que hablamos. Antes de contarte algo, te haré pensar.</p>
+      <div class="ideas">${host.ideas().map((t) => `<button type="button" class="idea" data-act="ai-suggest" data-text="${esc(t)}">${esc(t)}${icons.chev}</button>`).join('')}</div>
+      <p class="hint">Lo que escribes, su memoria y un resumen de tu progreso se envían a ${esc(providerName(k.provider))} con tu clave.</p>`);
     body = `
       ${intro}
       <section class="msgs" aria-label="Conversación" aria-live="polite">
@@ -773,7 +760,7 @@ export function viewIa() {
   <main class="screen chat-screen">
     <header class="chat-top">
       <div class="chat-title">
-        ${kelvin(ui.aiBusy ? 'piensa' : 'hola', 38)}<h1>Kelvin</h1>
+        ${kelvin(ui.aiBusy ? 'piensa' : 'hola', 46, !!ai.chat.length)}<h1>Kelvin</h1>
         ${ui.aiBusy ? '<span class="busy-pill"><span class="spinner"></span>Pensando</span>' : ''}
         <div class="head-actions">
           ${pick && (ai.sessions?.length || ai.chat.length) ? `<button type="button" class="icon-btn" data-act="ai-history" aria-label="Conversaciones y memoria">${icons.history}</button>` : ''}
@@ -1043,6 +1030,7 @@ export const chatSheets = { 'ai-models': sheetModels, 'ai-prov': sheetProviders,
 /** Después de pintar cualquier pantalla: aviso flotante, borrador y, en el chat, foco y scroll. */
 export function afterChatRender(inChat, focused, y) {
   if (inChat) ui.aiUnread = false;
+  ui.aiSeen = inChat ? ai.chat.length : null;
   updateAiDock();
   persistDraft();
   if (!inChat) return;

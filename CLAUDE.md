@@ -12,7 +12,9 @@ App para aprender resolviendo (estilo Brilliant) con un tutor de IA, Kelvin. En 
 ## Comandos
 
 - `npm test` (usar `TZ=Europe/Madrid`) y `npm start` (http://localhost:5173).
-- Un archivo nuevo en `js/` o `css/` hay que añadirlo a `SHELL` en `sw.js` (hay una prueba que lo comprueba).
+- Un archivo nuevo en `js/` o `css/` hay que añadirlo a `SHELL` en `sw.js` y, si es de `js/`, a los `modulepreload` de `index.html` (hay pruebas que lo comprueban).
+- Publicada, la app sale de la copia guardada: los cambios solo llegan porque el despliegue cambia `VERSION` en `sw.js`.
+- Animaciones: solo `transform` y `opacity`, y las de entrada solo al cambiar de pantalla (`#app.enter`), no al repintar.
 
 ## Forma de trabajar
 

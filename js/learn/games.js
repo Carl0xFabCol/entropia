@@ -2,7 +2,8 @@
 // make(level, rand) crea una partida con solución; play(host, ctx) la pone en pantalla.
 import { figure, fmt, evalExpr } from './figures.js';
 import { colorGraph } from './checks.js';
-import { esc } from './text.js';
+import { esc, plural } from './text.js';
+import { flip } from './motion.js';
 
 const on = (host, sel, fn) => host.addEventListener('click', (e) => { const t = e.target.closest(sel); if (t && host.contains(t) && !t.disabled) fn(t); });
 const COLORS = ['#FFC24A', '#7CC4FF', '#FF8FB8', '#8BE0B0', '#C9A2FF', '#FF9A73'];
@@ -11,21 +12,21 @@ const COLORS = ['#FFC24A', '#7CC4FF', '#FF8FB8', '#8BE0B0', '#C9A2FF', '#FF9A73'
 function clock(host, secs, onEnd) {
   const bar = document.createElement('div'); bar.className = 'g-clock'; bar.innerHTML = '<i></i>'; host.prepend(bar);
   const t0 = performance.now(); let stop = false;
-  const tick = () => { if (stop || !host.isConnected) return; const left = 1 - (performance.now() - t0) / (secs * 1000); bar.firstChild.style.width = `${Math.max(0, left) * 100}%`; if (left <= 0) { stop = true; onEnd(); } else requestAnimationFrame(tick); };
+  const tick = () => { if (stop || !host.isConnected) return; const left = 1 - (performance.now() - t0) / (secs * 1000); bar.firstChild.style.transform = `scaleX(${Math.max(0, left)})`; if (left <= 0) { stop = true; onEnd(); } else requestAnimationFrame(tick); };
   requestAnimationFrame(tick);
   return () => { stop = true; };
 }
 
 /** Rondas de preguntas de opciones contra el reloj. ask() → { q, opts, a } */
 function quiz(host, { total, need, secs, ask, sfx, onWin, onLose }) {
-  let i = 0; let ok = 0; let cur; let busy = false;
+  let i = 0; let ok = 0; let cur; let busy = false; let over = false;
   host.innerHTML = '<div class="g-body"></div>'; const body = host.firstChild;
-  const stop = clock(host, secs, () => { busy = true; onLose(`Se acabó el tiempo: ${ok} aciertos de ${need} necesarios.`); });
+  const stop = clock(host, secs, () => { over = true; busy = true; onLose(`Se acabó el tiempo: ${ok} aciertos de ${need} necesarios.`); });
   const paint = () => { cur = ask(i); body.innerHTML = `<p class="g-count">${i + 1} de ${total} · ${ok} aciertos</p><p class="g-ask">${cur.q}</p><div class="w-opts short">${cur.opts.map((o, k) => `<button type="button" class="w-opt" data-k="${k}"><span>${esc(o)}</span></button>`).join('')}</div>`; };
   on(host, '[data-k]', (b) => {
     if (busy) return; const good = Number(b.dataset.k) === cur.a; if (good) ok++; sfx(good ? 'tick' : 'no'); b.classList.add(good ? 'good' : 'bad'); busy = true;
     if (!good) body.querySelector(`[data-k="${cur.a}"]`).classList.add('good');
-    setTimeout(() => { busy = false; i++; if (i < total) { paint(); return; } stop(); busy = true; if (ok >= need) onWin(); else onLose(`${ok} aciertos. Necesitabas ${need}.`); }, good ? 260 : 900);
+    setTimeout(() => { if (over || !host.isConnected) return; busy = false; i++; if (i < total) { paint(); return; } stop(); busy = true; if (ok >= need) onWin(); else onLose(`${ok} aciertos. Necesitabas ${need}.`); }, good ? 260 : 900);
   });
   paint();
 }
@@ -90,7 +91,9 @@ export const GAMES = {
     make: (level, rand) => { let n = 6 + level * 2 + rand.int(0, 2); if (n % 4 === 0) n++; return { n, max: 3 }; },
     play(host, { cfg, sfx, onWin, onLose }) {
       let n = cfg.n; let msg = 'Empiezas tú.'; let busy = false; const M = cfg.max;
-      const paint = () => { host.innerHTML = `<div class="g-stones" aria-label="${n} piedras">${Array.from({ length: cfg.n }, (_, i) => `<i class="${i < n ? '' : 'gone'}"></i>`).join('')}</div><p class="w-out" aria-live="polite"><b>${n}</b> · ${msg}</p><div class="w-ops">${Array.from({ length: M }, (_, i) => `<button type="button" class="btn sm" data-t="${i + 1}" ${busy || n < i + 1 ? 'disabled' : ''}>Quitar ${i + 1}</button>`).join('')}</div>`; };
+      host.innerHTML = `<div class="g-stones" role="img">${'<i></i>'.repeat(cfg.n)}</div><p class="w-out" aria-live="polite"></p><div class="w-ops">${Array.from({ length: M }, (_, i) => `<button type="button" class="btn sm" data-t="${i + 1}">Quitar ${i + 1}</button>`).join('')}</div>`;
+      const stones = host.querySelector('.g-stones'); const out = host.querySelector('.w-out'); const btns = [...host.querySelectorAll('[data-t]')];
+      const paint = () => { stones.setAttribute('aria-label', `${n} piedras`); [...stones.children].forEach((x, i) => x.classList.toggle('gone', i >= n)); out.innerHTML = `<b>${n}</b> · ${msg}`; btns.forEach((b, i) => { b.disabled = busy || n < i + 1; }); };
       on(host, '[data-t]', (b) => {
         n -= Number(b.dataset.t); sfx('tick');
         if (!n) { msg = 'Te llevas la última. ¡Ganas!'; busy = true; paint(); onWin(); return; }
@@ -109,7 +112,8 @@ export const GAMES = {
       const { n } = cfg; const lit = Array(n * n).fill(false); let moves = 0; let done = false;
       const flip = (i) => { const r = Math.floor(i / n); const c = i % n; for (const [a, b] of [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1]]) { const y = r + a; const x = c + b; if (y >= 0 && x >= 0 && y < n && x < n) lit[y * n + x] = !lit[y * n + x]; } };
       cfg.press.forEach(flip); const start = [...lit];
-      const paint = () => { host.innerHTML = `<div class="g-lights" style="--n:${n}">${lit.map((v, i) => `<button type="button" data-i="${i}" class="${v ? 'on' : ''}" aria-label="Luz ${i + 1} ${v ? 'encendida' : 'apagada'}"></button>`).join('')}</div><div class="w-ops"><span class="w-out">${moves} toques · se puede en ${cfg.press.length}</span><button type="button" class="btn sm ghost" data-reset>Reiniciar</button></div>`; };
+      host.innerHTML = `<div class="g-lights" style="--n:${n}">${lit.map((_, i) => `<button type="button" data-i="${i}"></button>`).join('')}</div><div class="w-ops"><span class="w-out"></span><button type="button" class="btn sm ghost" data-reset>Reiniciar</button></div>`;
+      const paint = () => { host.querySelectorAll('[data-i]').forEach((b, i) => { b.className = lit[i] ? 'on' : ''; b.setAttribute('aria-label', `Luz ${i + 1} ${lit[i] ? 'encendida' : 'apagada'}`); }); host.querySelector('.w-out').textContent = `${plural(moves, 'toque', 'toques')} · se puede en ${cfg.press.length}`; };
       on(host, '[data-i]', (b) => { if (done) return; flip(Number(b.dataset.i)); moves++; sfx('tick'); paint(); if (lit.every((v) => !v)) { done = true; onWin(); } });
       on(host, '[data-reset]', () => { if (done) return; start.forEach((v, i) => { lit[i] = v; }); moves = 0; paint(); });
       paint();
@@ -120,6 +124,7 @@ export const GAMES = {
     name: 'Código secreto', area: 'logica', skill: 'Deducción', desc: 'Adivina los colores ocultos. Punto lleno: un color en su sitio. Punto vacío: un color que está, pero en otro sitio.', time: '3 min',
     how: 'Cambia pocas cosas de un intento a otro: así sabrás qué ha provocado cada punto.',
     make: (level, rand) => { const len = level < 3 ? 3 : 4; const k = level < 5 ? 4 : level < 8 ? 5 : 6; return { code: Array.from({ length: len }, () => rand.int(0, k - 1)), k, tries: 8 }; },
+    again: (cfg, rand) => ({ ...cfg, code: cfg.code.map(() => rand.int(0, cfg.k - 1)) }),
     play(host, { cfg, sfx, onWin, onLose }) {
       const past = []; let cur = []; let over = false; const L = cfg.code.length; const NAMES = ['ámbar', 'azul', 'rosa', 'verde', 'violeta', 'coral'];
       const peg = (c, x = '') => `<i class="g-peg ${c === undefined ? 'void' : ''}" style="${c === undefined ? '' : `background:${COLORS[c]}`}" ${x}></i>`;
@@ -142,6 +147,7 @@ export const GAMES = {
     name: 'Moneda falsa', area: 'ciencia', skill: 'Información', desc: 'Una moneda pesa más. Encuéntrala con muy pocas pesadas.', time: '2 min',
     how: 'Cada pesada tiene tres resultados posibles. Haz que los tres sean igual de probables.',
     make: (level, rand) => { const [n, w] = level < 2 ? [3, 1] : level < 4 ? [9, 2] : [12, 3]; const m = level >= 6 ? 27 : n; return { n: m, w: level >= 6 ? 3 : w, bad: rand.int(0, m - 1) }; },
+    again: (cfg, rand) => ({ ...cfg, bad: rand.int(0, cfg.n - 1) }),
     play(host, { cfg, sfx, onWin, onLose }) {
       const side = Array(cfg.n).fill(0); let left = cfg.w; const log = []; let guess = false; let over = false;
       const paint = () => { host.innerHTML = `<div class="g-scale"><div><small>Izquierda</small>${side.map((s, i) => (s === 1 ? `<b>${i + 1}</b>` : '')).join('')}</div><div><small>Derecha</small>${side.map((s, i) => (s === 2 ? `<b>${i + 1}</b>` : '')).join('')}</div></div>
@@ -161,8 +167,8 @@ export const GAMES = {
     make: (level) => ({ n: Math.min(6, 2 + level) }),
     play(host, { cfg, sfx, onWin }) {
       const p = [Array.from({ length: cfg.n }, (_, i) => cfg.n - i), [], []]; let sel = null; let moves = 0; let done = false;
-      const paint = () => { host.innerHTML = `<div class="g-hanoi">${p.map((t, i) => `<button type="button" data-p="${i}" class="${sel === i ? 'sel' : ''}" aria-label="Torre ${i + 1}: ${t.length ? `discos ${t.join(', ')}` : 'vacía'}">${t.map((d, k) => `<i style="width:${24 + (d / cfg.n) * 74}%;background:${COLORS[(d - 1) % 6]};${sel === i && k === t.length - 1 ? 'transform:translateY(-14px)' : ''}"></i>`).join('')}</button>`).join('')}</div><p class="w-out">${moves} movimientos · el mínimo es ${2 ** cfg.n - 1}</p>`; };
-      on(host, '[data-p]', (b) => { if (done) return; const i = Number(b.dataset.p); if (sel === null) { if (p[i].length) sel = i; } else { const d = p[sel][p[sel].length - 1]; const top = p[i][p[i].length - 1]; if (i !== sel && (!top || top > d)) { p[sel].pop(); p[i].push(d); moves++; sfx('tick'); } else if (i !== sel) sfx('no'); sel = null; } paint(); if (p[2].length === cfg.n) { done = true; onWin(); } });
+      const paint = () => flip(host, () => { host.innerHTML = `<div class="g-hanoi">${p.map((t, i) => `<button type="button" data-tower="${i}" class="${sel === i ? 'sel' : ''}" aria-label="Torre ${i + 1}: ${t.length ? `discos ${t.join(', ')}` : 'vacía'}">${t.map((d, k) => `<i data-f="${d}" style="width:${24 + (d / cfg.n) * 74}%;background:${COLORS[(d - 1) % 6]};${sel === i && k === t.length - 1 ? 'transform:translateY(-14px)' : ''}"></i>`).join('')}</button>`).join('')}</div><p class="w-out">${plural(moves, 'movimiento', 'movimientos')} · el mínimo es ${2 ** cfg.n - 1}</p>`; });
+      on(host, '[data-tower]', (b) => { if (done) return; const i = Number(b.dataset.tower); if (sel === null) { if (p[i].length) sel = i; } else { const d = p[sel][p[sel].length - 1]; const top = p[i][p[i].length - 1]; if (i !== sel && (!top || top > d)) { p[sel].pop(); p[i].push(d); moves++; sfx('tick'); } else if (i !== sel) sfx('no'); sel = null; } paint(); if (p[2].length === cfg.n) { done = true; onWin(); } });
       paint();
     },
   },
@@ -188,7 +194,8 @@ export const GAMES = {
     },
     play(host, { cfg, sfx, onWin }) {
       const v = Object.fromEntries(cfg.names.map((k) => [k, false])); let done = false;
-      const paint = () => { host.innerHTML = `${figure(['circuit', { expr: cfg.expr, on: v }])}<div class="w-switches">${cfg.names.map((k) => `<button type="button" role="switch" class="w-switch" aria-checked="${v[k]}" data-k="${k}"><b>${k}</b><i aria-hidden="true"></i></button>`).join('')}</div>`; };
+      host.innerHTML = `<div class="w-live"></div><div class="w-switches">${cfg.names.map((k) => `<button type="button" role="switch" class="w-switch" data-k="${k}"><b>${k}</b><i aria-hidden="true"></i></button>`).join('')}</div>`;
+      const paint = () => { host.firstChild.innerHTML = figure(['circuit', { expr: cfg.expr, on: v }]); host.querySelectorAll('[data-k]').forEach((b) => b.setAttribute('aria-checked', v[b.dataset.k])); };
       on(host, '[data-k]', (b) => { if (done) return; v[b.dataset.k] = !v[b.dataset.k]; sfx('tick'); paint(); if (evalExpr(cfg.expr, v)) { done = true; onWin(); } });
       paint();
     },
@@ -253,6 +260,7 @@ export const GAMES = {
     name: 'Más o menos', area: 'programacion', skill: 'Búsqueda binaria', desc: 'Encuentra el número secreto con los intentos justos.', time: '1 min',
     how: 'Pregunta siempre por la mitad: cada respuesta descarta la mitad de lo que queda.',
     make: (level, rand) => { const max = [30, 60, 100, 250, 500, 1000, 5000, 10000][Math.min(7, level - 1)]; return { max, n: rand.int(1, max), tries: Math.ceil(Math.log2(max + 1)) }; },
+    again: (cfg, rand) => ({ ...cfg, n: rand.int(1, cfg.max) }),
     play(host, { cfg, sfx, onWin, onLose }) {
       let lo = 1; let hi = cfg.max; let left = cfg.tries; let g = Math.round(cfg.max * 0.3); const log = []; let over = false;
       const paint = () => { const at = (x) => ((x - 1) / Math.max(1, cfg.max - 1)) * 100; host.innerHTML = `<div class="g-range"><i style="left:${at(lo)}%;right:${100 - at(hi)}%"></i></div><p class="w-out" aria-live="polite">Está entre <b>${fmt(lo)}</b> y <b>${fmt(hi)}</b> · ${left} intentos</p>${log.length ? `<p class="w-log">${log[log.length - 1]}</p>` : ''}
@@ -268,6 +276,7 @@ export const GAMES = {
     name: '¿Cuánto es?', area: 'ciencia', skill: 'Estimación', desc: 'Acierta el orden de magnitud de cinco cosas del mundo.', time: '2 min',
     how: 'No hace falta el número exacto: cuenta quedarse a menos de 3 veces de distancia.',
     make: (level, rand) => ({ items: rand.shuffle(ESTIMATES).slice(0, 5), need: Math.min(5, 2 + Math.ceil(level / 3)) }),
+    again: (cfg, rand) => ({ ...cfg, items: rand.shuffle(ESTIMATES.filter((x) => !cfg.items.includes(x))).slice(0, 5) }),
     play(host, { cfg, sfx, onWin, onLose }) {
       let i = 0; let ok = 0; let shown = false; let e = 0; const val = () => { const r = 10 ** e; const p = 10 ** Math.floor(Math.log10(r)); return Math.round(r / p) * p; };
       const big = (n) => (n >= 1e9 ? `${fmt(n / 1e6, 0)} millones` : n >= 1e6 ? `${fmt(n / 1e6, 1)} millones` : fmt(n));

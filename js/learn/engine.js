@@ -66,6 +66,17 @@ export function normalizeLearn(raw) {
 
 export const learnOf = (state) => state.learn || emptyLearn();
 
+/** Recuerda el resultado para cada progreso: cada cambio crea un objeto nuevo, así que nunca se queda viejo. */
+function memo(fn) {
+  const cache = new WeakMap();
+  return (l, key) => {
+    let m = cache.get(l);
+    if (!m) cache.set(l, m = new Map());
+    if (!m.has(key)) m.set(key, fn(l, key));
+    return m.get(key);
+  };
+}
+
 // ——— XP ———
 const sum = (o) => Object.values(o || {}).reduce((n, v) => n + v, 0);
 export const xpOn = (l, day) => sum(l.xp[day]);
@@ -95,7 +106,7 @@ export const activeDay = (l, day) => { const d = l.days[day]; return !!d && (d.c
  * (máximo 2). Un día perdido gasta una carga y, si no hay, la racha vuelve a cero. Hoy, si aún
  * no has aprendido, no cuenta como perdido.
  */
-export function streakInfo(l, today) {
+export const streakInfo = memo((l, today) => {
   const active = Object.keys(l.days).filter((k) => k <= today && activeDay(l, k)).sort();
   const out = { count: 0, best: 0, charges: 1, todayDone: activeDay(l, today), saved: new Set(), next: CHARGE_EVERY, total: active.length };
   if (!active.length) return out;
@@ -118,14 +129,14 @@ export function streakInfo(l, today) {
   }
   out.next = CHARGE_EVERY - (since % CHARGE_EVERY);
   return out;
-}
+});
 
 /** Próxima meta de racha cercana: 3 → 7 → 14 → 30… */
 export const streakTarget = (n) => [3, 7, 14, 30, 50, 100, 200, 365].find((t) => t > n) || Math.ceil((n + 1) / 365) * 365;
 
 // ——— Ligas ———
 /** Liga actual, deducida semana a semana: llegar a la meta sube, quedarse por debajo de un tercio baja. */
-export function leagueInfo(l, today) {
+export const leagueInfo = memo((l, today) => {
   const days = Object.keys(l.xp).filter((k) => k <= today).sort();
   const thisMon = mondayOf(today);
   const weeks = [];
@@ -141,7 +152,7 @@ export function leagueInfo(l, today) {
   }
   const goal = TIERS[tier].goal;
   return { tier, xp: weekXp(l, thisMon), goal, floor: Math.ceil(goal / 3), weeks, monday: thisMon, daysLeft: 7 - weekday(today), last: weeks[weeks.length - 1] || null };
-}
+});
 
 /** Tabla de la semana: tú ahora frente a tus propias semanas anteriores. */
 export function leagueTable(l, today, max = 8) {
@@ -199,7 +210,9 @@ export function finishSession(l, { kind, id, results = [], keys = [], day, cours
   const before = xpOn(l, day);
   const key = kind === 'review' ? `review:${(l.days[day]?.s || 0) + 1}` : `${kind}:${id}`;
   next = addXp(next, day, key, xp);
-  next = bumpDay(next, day, kind === 'review' ? { s: 1 } : { c: 1 });
+  // Solo cuentan como concepto las lecciones y las pruebas superadas; en lo demás suman los problemas resueltos.
+  const concept = kind === 'lesson' || kind === 'custom' || (kind === 'check' && passed);
+  next = bumpDay(next, day, { s: kind === 'review' ? 1 : 0, c: concept ? 1 : 0 });
   keys.forEach((k, i) => { if (k) next = reviewResult(next, k, results[i] === 'first', day); });
   if (course) next = { ...next, cur: course, enrolled: { ...next.enrolled, [course]: next.enrolled[course] || day } };
   return { learn: next, xp: xpOn(next, day) - before, score, passed };
@@ -221,15 +234,21 @@ export function arcadeResult(l, game, score, day) {
   return { learn: next, xp: xpOn(next, day) - before, record: score > cur.best };
 }
 
+/** XP que da un problema suelto según la sesión; 0 si solo cuenta el final (prueba, puzle o juego). */
+export function problemXp(kind, clean, repeat = false) {
+  if (kind === 'lesson' || kind === 'custom') return Math.round((clean ? XP.first : XP.helped) / (repeat ? 2 : 1));
+  return kind === 'practice' ? XP.practice : kind === 'review' ? XP.review : 0;
+}
+
 // ——— Recorrido ———
 export const courseLessons = (c) => c.units.flatMap((u) => u.lessons);
-export function courseProgress(l, c) {
+export const courseProgress = memo((l, c) => {
   const all = courseLessons(c);
   const done = all.filter((x) => l.done[x.id]).length;
   return { done, total: all.length, pct: all.length ? done / all.length : 0 };
-}
+});
 /** Primer concepto sin hacer, o null si el curso está completo. */
-export const nextLesson = (l, c) => courseLessons(c).find((x) => !l.done[x.id]) || null;
+export const nextLesson = memo((l, c) => courseLessons(c).find((x) => !l.done[x.id]) || null);
 export function lessonState(l, c, id) {
   if (l.done[id]) return 'done';
   return nextLesson(l, c)?.id === id ? 'next' : 'locked';
@@ -245,11 +264,18 @@ export function recommend(l, courses, n = 6) {
     .sort((a, b) => b.s - a.s).slice(0, n).map((x) => x.c);
 }
 
+/** Conceptos hechos que salieron flojos y no se han arreglado practicando, primero los peores. */
+export function weakLessons(l, courses, n = 3) {
+  return courses.flatMap((c) => courseLessons(c).map((lesson) => ({ course: c, lesson, best: Math.max(l.done[lesson.id]?.best ?? 100, l.prac[lesson.id]?.best ?? 0) })))
+    .filter((x) => x.best < 70 && !l.done[x.lesson.id].test).sort((a, b) => a.best - b.best).slice(0, n);
+}
+
 /** Resumen corto para el chat de la IA. */
 export function learnContext(l, today, courses = []) {
   if (!l.start) return 'Aprendizaje: aún no ha empezado ningún curso.';
   const s = streakInfo(l, today);
   const lg = leagueInfo(l, today);
+  const hard = weakLessons(l, courses);
   const on = courses.map((c) => ({ c, p: courseProgress(l, c) })).filter((x) => x.p.done).map((x) => `${x.c.name} ${x.p.done}/${x.p.total}`);
-  return `Aprendizaje: racha ${s.count} días (hoy ${s.todayDone ? 'hecho' : 'pendiente'}, ${s.charges} cargas) · ${totalXp(l)} XP · liga ${TIERS[lg.tier].name} (${lg.xp}/${lg.goal} XP esta semana) · repasos pendientes ${dueReviews(l, today).length} · conceptos hechos ${Object.keys(l.done).length}${on.length ? ` · cursos: ${on.join(', ')}` : ''}.`;
+  return `Aprendizaje: racha ${s.count} días (hoy ${s.todayDone ? 'hecho' : 'pendiente'}, ${s.charges} cargas) · ${totalXp(l)} XP · liga ${TIERS[lg.tier].name} (${lg.xp}/${lg.goal} XP esta semana) · repasos pendientes ${dueReviews(l, today).length} · conceptos hechos ${Object.keys(l.done).length}${on.length ? ` · cursos: ${on.join(', ')}` : ''}${hard.length ? ` · lo que más le ha costado: ${hard.map((x) => `${x.lesson.name} (${x.best} %)`).join(', ')}` : ''}.`;
 }

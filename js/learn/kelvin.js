@@ -1,7 +1,7 @@
 // Kelvin, el tutor: una casilla ámbar con cara. Y los sonidos y vibraciones de las lecciones.
 
-/** Humores: hola, piensa, bien, ups, genial, duerme. */
-export function kelvin(mood = 'hola', size = 64) {
+/** Humores: hola, piensa, bien, ups, genial, duerme. vivo: parpadea y respira (uno o dos por pantalla). */
+export function kelvin(mood = 'hola', size = 64, vivo = false) {
   const eye = {
     hola: '<circle cx="24" cy="30" r="3.4"/><circle cx="40" cy="30" r="3.4"/>',
     piensa: '<circle cx="26" cy="27" r="3.4"/><circle cx="42" cy="27" r="3.4"/><path d="M36 19l9-2" class="k-line"/>',
@@ -11,8 +11,11 @@ export function kelvin(mood = 'hola', size = 64) {
     duerme: '<path d="M20 30q4 4 8 0M36 30q4 4 8 0" class="k-line"/>',
   }[mood] || '';
   const mouth = { hola: 'M27 40q5 4 10 0', piensa: 'M29 41h7', bien: 'M25 39q7 8 14 0', ups: 'M28 42q4-3 8 0', genial: 'M24 39q8 11 16 0z', duerme: 'M30 41h4' }[mood] || '';
-  return `<svg class="kelvin k-${mood}" width="${size}" height="${size}" viewBox="0 0 64 64" aria-hidden="true"><rect class="k-glow" x="8" y="8" width="48" height="48" rx="13"/><rect class="k-body" x="8" y="8" width="48" height="48" rx="13"/><rect class="k-shine" x="13" y="13" width="17" height="6" rx="3"/><g class="k-face">${eye}<path d="${mouth}" class="k-line ${mood === 'genial' ? 'k-fill' : ''}"/></g></svg>`;
+  return `<svg class="kelvin k-${mood} ${vivo ? 'k-vivo' : ''}" width="${size}" height="${size}" viewBox="0 0 64 64" aria-hidden="true"><g class="k-halo"><rect width="64" height="64" rx="21"/><rect x="4" y="4" width="56" height="56" rx="17"/></g><rect class="k-body" x="8" y="8" width="48" height="48" rx="13"/><rect class="k-shine" x="13" y="13" width="17" height="6" rx="3"/><g class="k-face"><g class="k-eyes">${eye}</g><path d="${mouth}" class="k-line ${mood === 'genial' ? 'k-fill' : ''}"/></g></svg>`;
 }
+
+/** Kelvin hablando: cara y bocadillo. html ya viene escapado; extra son botones debajo del texto. */
+export const kelvinSays = (mood, html, { size = 72, extra = '', cls = '', vivo = true } = {}) => `<div class="k-say ${cls}">${kelvin(mood, size, vivo)}<div class="k-bub"><p>${html}</p>${extra ? `<div class="k-acts">${extra}</div>` : ''}</div></div>`;
 
 let ctx = null;
 const TUNES = { tick: [[520, 0, 0.05, 0.05]], ok: [[523, 0, 0.1, 0.09], [784, 0.09, 0.18, 0.09]], no: [[196, 0, 0.16, 0.08]], end: [[523, 0, 0.12, 0.09], [659, 0.11, 0.12, 0.09], [784, 0.22, 0.12, 0.09], [1047, 0.33, 0.35, 0.09]] };

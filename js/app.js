@@ -9,9 +9,10 @@ import { learnContext, activeDay } from './learn/engine.js';
 import { esc } from './learn/text.js';
 import { li } from './learn/icons.js';
 import { kelvin } from './learn/kelvin.js';
-import { initChat, viewIa, chatActions, chatForms, chatSheets, chatAi, aiSection, afterChatRender, reloadChat, resetChat } from './chat.js';
+import { reduced } from './learn/motion.js';
+import { initChat, viewIa, chatActions, chatForms, chatSheets, chatAi, aiSection, afterChatRender, reloadChat, resetChat, chatBusy, disarmChat } from './chat.js';
 
-const VERSION = '2.0.0';
+const VERSION = '2.1.0';
 let state = load();
 let today = todayKey();
 const ui = { sheet: null, confirmWipe: false, installEvent: null };
@@ -34,7 +35,7 @@ function toast(text) {
   el.setAttribute('role', 'status');
   el.textContent = text;
   document.body.append(el);
-  setTimeout(() => el.remove(), 2400);
+  setTimeout(() => el.remove(), 2800);
 }
 
 function greeting() {
@@ -42,12 +43,22 @@ function greeting() {
   return h < 6 ? 'Buenas noches' : h < 13 ? 'Buenos días' : h < 21 ? 'Buenas tardes' : 'Buenas noches';
 }
 
-function nav(current) {
-  const tab = (id, label, icon) => `<a href="#${id}" ${current === id ? 'aria-current="page"' : ''}>${icon}${label}</a>`;
-  return `
-    <nav class="tabs" aria-label="Secciones"><div class="inner">
-      ${tab('aprender', 'Aprender', li.home)}${tab('cursos', 'Cursos', li.book)}${tab('ia', 'Kelvin', kelvin('hola', 26))}${tab('tu', 'Tú', li.user)}
-    </div></nav>`;
+// La barra de abajo vive fuera de las pantallas: así no se repinta y la marca se desliza de una a otra.
+const TABS = [['aprender', 'Aprender', li.home], ['cursos', 'Cursos', li.book], ['ia', 'Kelvin', kelvin('hola', 38)], ['tu', 'Tú', li.user]];
+const navEl = document.createElement('nav');
+navEl.className = 'tabs';
+navEl.setAttribute('aria-label', 'Secciones');
+navEl.hidden = true;
+navEl.innerHTML = `<div class="inner"><i class="tab-mark" aria-hidden="true"></i>${TABS.map(([id, label, icon]) => `<a href="#${id}" class="tab-${id}">${icon}${label}</a>`).join('')}</div>`;
+app.after(navEl);
+let tab = null;
+/** Cada pantalla dice qué pestaña le corresponde; se aplica al pintar. */
+const nav = (current) => { tab = current; return ''; };
+function paintNav() {
+  navEl.hidden = !tab;
+  if (!tab) return;
+  navEl.style.setProperty('--tab', TABS.findIndex(([id]) => id === tab));
+  navEl.querySelectorAll('a').forEach((a, i) => { if (TABS[i][0] === tab) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
 }
 
 // ——— Aprender y chat ———
@@ -72,6 +83,7 @@ const learn = createLearn({
     commit({ ...state, learn: l, settings: { ...state.settings, reminder: reminder || state.settings.reminder } });
   },
   ai: chatAi,
+  covered: () => !!ui.sheet,
 });
 
 initChat({
@@ -86,6 +98,7 @@ initChat({
   busy: () => !state.learn.start || learn.busy(),
   progress: () => learnContext(state.learn, today, learn.courses),
   courses: () => learn.courses.map((c) => c.name),
+  ideas: () => learn.ideas(),
 });
 
 // ——— Hojas ———
@@ -118,14 +131,13 @@ const sheets = { settings: sheetSettings, ...chatSheets, ...learn.sheets };
 
 function renderSheet() {
   const s = ui.sheet;
-  if (!s) { sheetRoot.innerHTML = ''; return; }
+  if (!s) return;
   const wasOpen = !!sheetRoot.firstElementChild;
   // Al repintar una hoja abierta se conserva dónde estaba el scroll.
   const top = sheetRoot.querySelector('.sheet')?.scrollTop || 0;
-  const still = wasOpen ? 'animation:none' : '';
   sheetRoot.innerHTML = `
-    <div class="sheet-backdrop" data-act="close-sheet" style="${still}">
-      <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="sheet-title" style="${still}">
+    <div class="sheet-backdrop ${wasOpen ? 'still' : ''}" data-act="close-sheet">
+      <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="sheet-title">
         <div class="grab" aria-hidden="true"></div>${sheets[s.type](s)}
       </div>
     </div>`;
@@ -133,18 +145,48 @@ function renderSheet() {
   else sheetRoot.querySelector('input:not([type=hidden]), button')?.focus({ preventScroll: true });
 }
 
+let opener = null;
+/** Con una hoja abierta, lo de detrás no recibe foco ni toques. */
+const coverRest = (on) => { for (const el of document.body.children) if (el !== sheetRoot && !el.matches('.toast, script')) el.inert = on; };
+
 function openSheet(sheet) {
+  if (!ui.sheet) opener = document.activeElement;
   ui.sheet = sheet;
   ui.confirmWipe = false;
   sheetRoot.innerHTML = '';
   renderSheet();
+  coverRest(true);
 }
 
 function closeSheet() {
+  if (!ui.sheet) return;
   ui.sheet = null;
   ui.confirmWipe = false;
-  renderSheet();
+  disarmChat();
+  coverRest(false);
+  const el = sheetRoot.firstElementChild;
+  if (reduced()) el.remove();
+  else { el.classList.remove('still'); el.classList.add('closing'); el.inert = true; setTimeout(() => el.remove(), 200); }
+  if (opener?.isConnected) opener.focus({ preventScroll: true });
+  opener = null;
 }
+
+// La hoja se puede bajar con el dedo desde el tirador.
+sheetRoot.addEventListener('pointerdown', (e) => {
+  if (!e.target.closest('.grab')) return;
+  const el = sheetRoot.querySelector('.sheet'); const y0 = e.clientY; const t0 = performance.now(); let dy = 0;
+  e.target.setPointerCapture(e.pointerId);
+  const move = (m) => { dy = Math.max(0, m.clientY - y0); el.style.transform = `translateY(${dy}px)`; };
+  const end = () => {
+    e.target.removeEventListener('pointermove', move);
+    if (dy > 110 || (dy > 24 && dy / (performance.now() - t0) > 0.6)) { closeSheet(); return; }
+    el.style.transform = '';
+    if (dy && !reduced()) el.animate([{ transform: `translateY(${dy}px)` }, { transform: 'none' }], { duration: 200, easing: 'cubic-bezier(.2,.8,.2,1)' });
+  };
+  e.target.addEventListener('pointermove', move);
+  e.target.addEventListener('pointerup', end, { once: true });
+  e.target.addEventListener('pointercancel', end, { once: true });
+});
 
 // ——— Render ———
 const views = { ...learn.views, ia: viewIa };
@@ -155,29 +197,62 @@ function route() {
   return r !== 'welcome' && Object.hasOwn(views, r) ? r : 'aprender';
 }
 
+/** Cómo volver a encontrar un botón o enlace después de repintar. */
+function selectorOf(el) {
+  if (el.id) return `#${CSS.escape(el.id)}`;
+  if (el.dataset.act) return ['act', 'id', 'k', 'v'].filter((k) => k in el.dataset).map((k) => `[data-${k}="${CSS.escape(el.dataset[k])}"]`).join('');
+  return el.getAttribute('href') ? `a[href="${CSS.escape(el.getAttribute('href'))}"]` : null;
+}
+
+const RAILS = '.rail, .chips.scroll, .go-row';
+let shownKey = null;
+let shownHtml = '';
+/**
+ * Pone una pantalla. Si es la misma, conserva el foco y lo desplazado en los carriles, y si además
+ * no ha cambiado nada, no toca la página. Solo al cambiar de pantalla hay animación de entrada.
+ */
+function paint(html, key) {
+  const same = key === shownKey;
+  if (same && html === shownHtml) return false;
+  const active = same && app.contains(document.activeElement) && document.activeElement.id !== 'ai-input' ? document.activeElement : null;
+  const sel = active && selectorOf(active);
+  const rails = same ? [...app.querySelectorAll(RAILS)].map((e) => e.scrollLeft) : [];
+  app.classList.toggle('enter', !same);
+  app.innerHTML = html;
+  if (rails.some(Boolean)) app.querySelectorAll(RAILS).forEach((e, i) => { if (rails[i]) e.scrollLeft = rails[i]; });
+  if (sel) app.querySelector(sel)?.focus({ preventScroll: true });
+  shownKey = key;
+  shownHtml = html;
+  return true;
+}
+
 function render() {
   const light = state.settings.theme === 'light';
   document.documentElement.dataset.theme = light ? 'light' : 'dark';
   document.querySelector('meta[name=theme-color]')?.setAttribute('content', light ? '#F7F4EF' : '#0E0D0C');
   // Con una lección abierta solo se repinta lo que va por encima; el reproductor lleva su propia pantalla.
   const playing = learn.sync();
-  if (playing) { app.innerHTML = ''; afterChatRender(false); }
+  tab = null;
+  if (playing) { if (shownKey !== 'jugando') paint('', 'jugando'); afterChatRender(false); }
   else if (!state.learn.start) {
-    app.innerHTML = learn.views.welcome();
+    const html = learn.views.welcome();
     app.classList.remove('wide');
     document.title = 'Entropía';
-    learn.afterRender();
+    if (paint(html, `bienvenida:${learn.step()}`)) learn.afterRender();
     afterChatRender(false);
   } else {
     const r = route();
     const chatFocused = document.activeElement?.id === 'ai-input';
-    const y = window.scrollY;
-    app.innerHTML = views[r]();
+    const html = views[r]();
+    const key = r === 'empezar' ? `empezar:${learn.step()}` : r === 'curso' ? location.hash : r;
+    // Al entrar en el chat se va al último mensaje; al repintarlo, se queda donde estaba.
+    const y = key === shownKey ? window.scrollY : null;
     app.classList.toggle('wide', r === 'cursos' || r === 'juegos');
     document.title = `${titles[r]} · Entropía`;
-    if (r === 'empezar') learn.afterRender();
+    if (paint(html, key) && r === 'empezar') learn.afterRender();
     afterChatRender(r === 'ia', chatFocused, y);
   }
+  paintNav();
   if (ui.sheet) renderSheet();
 }
 
@@ -229,14 +304,38 @@ document.addEventListener('change', async (e) => {
     scheduleReminder();
   }
 });
-document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && ui.sheet) closeSheet(); });
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && ui.sheet) { e.stopImmediatePropagation(); closeSheet(); } });
 
-window.addEventListener('hashchange', () => { closeSheet(); render(); window.scrollTo(0, 0); });
+// Volver atrás deja la pantalla a la altura a la que estaba.
+if ('scrollRestoration' in history) history.scrollRestoration = 'manual';
+let trail = [{ hash: location.hash, y: 0 }];
+window.addEventListener('hashchange', () => {
+  if (fresh && !working()) { location.reload(); return; }
+  const here = trail[trail.length - 1];
+  if (shownKey !== 'jugando') here.y = window.scrollY;
+  const back = trail[trail.length - 2]?.hash === location.hash;
+  if (back) trail.pop(); else trail = [...trail.slice(-30), { hash: location.hash, y: 0 }];
+  closeSheet();
+  render();
+  if (route() !== 'ia') window.scrollTo(0, trail[trail.length - 1].y);
+});
 window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); ui.installEvent = e; });
 window.addEventListener('storage', (e) => {
   if (e.key === 'entropia:aprender') { state = load(); render(); }
   if (e.key === 'entropia:ia') { reloadChat(); render(); }
 });
+
+// ——— Versiones nuevas ———
+// La app se abre desde la copia guardada. Cuando llega otra versión se recarga sola, pero solo al cambiar
+// de pantalla o al dejarla en segundo plano, y nunca a mitad de una lección o de una respuesta.
+let fresh = false;
+let checkedAt = Date.now();
+const working = () => learn.busy() || learn.making() || chatBusy() || !state.learn.start;
+function checkUpdate() {
+  if (Date.now() - checkedAt < 3600e3) return;
+  checkedAt = Date.now();
+  navigator.serviceWorker?.getRegistration().then((r) => r?.update()).catch(() => { /* sin conexión */ });
+}
 
 // A medianoche cambian el día, el puzle y los repasos.
 function tick() {
@@ -247,9 +346,13 @@ function tick() {
   scheduleReminder();
 }
 setInterval(tick, 30e3);
-document.addEventListener('visibilitychange', () => { if (!document.hidden) tick(); });
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) { tick(); checkUpdate(); } else if (fresh && !working()) location.reload();
+});
 
 if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
+  const hadOne = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.addEventListener('controllerchange', () => { fresh = hadOne; });
   navigator.serviceWorker.register('sw.js').catch(() => { /* sin modo sin conexión */ });
 }
 
