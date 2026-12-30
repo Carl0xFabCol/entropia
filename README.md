@@ -1,75 +1,79 @@
 # Entropía
 
-Aprende resolviendo y enciende una casilla cada día. Cursos interactivos, minijuegos y Kelvin, un tutor con IA que usa tu propia clave.
+[Español](README.es.md)
 
-> El tiempo siempre avanza. Tú decides de qué color.
+Learn by solving, and light up a square every day. Interactive courses, minigames and Kelvin, an AI tutor that uses your own key. The app is in Spanish.
 
-## Aprender
+**[Open Entropía](https://carl0xfabcol.github.io/entropia/)**
 
-- **Cursos** (22, con 99 conceptos): matemáticas, lógica, programación, datos, ciencia, IA y vida diaria, con seis rutas. Cada curso es un tablero de casillas por niveles; cada concepto son 4 a 6 pantallas donde primero se intenta y luego se explica.
-- **Problemas** de 19 tipos, además de explicaciones y simuladores: balanzas, deslizadores con gráfica viva, circuitos, grafos, un robot programable, veraces y mentirosos… Dos fallos y se puede ver la solución.
-- **Práctica** por concepto (sin pistas, con problemas generados), **prueba de nivel** (80 % para saltárselo) y **repaso espaciado** de lo fallado (1, 2, 5, 12, 30 y 90 días).
-- **Juegos**: 15 minijuegos por niveles y un **puzle del día** que sube de dificultad de lunes a domingo.
-- **Racha**: la mantiene un concepto o 3 problemas. Las **cargas** (una de inicio y otra cada 5 días, máximo 2) cubren solas un día perdido.
-- **Ligas** semanales de 10 niveles, de Nebulosa (10 K) a Sirio (9940 K). Se compite contra las propias semanas anteriores.
+> Time always moves forward. You decide its color.
 
-Para añadir contenido, escribe en `js/learn/courses/` con los atajos de `js/learn/dsl.js` (en las opciones, la primera es la correcta). `npm test` comprueba que cada problema tiene solución, que las figuras se dibujan y que los juegos se pueden ganar.
+## Learning
+
+- **Courses** (22, with 99 concepts): maths, logic, programming, data, science, AI and everyday life, with six paths. Each course is a board of squares arranged in levels; each concept is 4 to 6 screens where you try first and get the explanation afterwards.
+- **Problems** of 19 types, plus explanations and simulators: scales, sliders with a live graph, circuits, graphs, a programmable robot, truth-tellers and liars… After two mistakes you can see the solution.
+- **Practice** by concept (no hints, with generated problems), a **placement test** (80% to skip the level) and **spaced repetition** of what you got wrong (1, 2, 5, 12, 30 and 90 days).
+- **Games**: 15 minigames with levels, and a **puzzle of the day** that gets harder from Monday to Sunday.
+- **Streak**: one concept or 3 problems keep it going. **Charges** (one to start with and another every 5 days, 2 at most) cover a missed day on their own.
+- Weekly **leagues** with 10 levels, from Nebula (10 K) to Sirius (9940 K). You compete against your own previous weeks.
+
+To add content, write in `js/learn/courses/` with the shortcuts in `js/learn/dsl.js` (in the options, the first one is the right answer). `npm test` checks that every problem has a solution, that the figures are drawn and that the games can be won.
 
 ## Kelvin
 
-- **En el inicio** te dice qué te conviene hoy: terminar lo que dejaste a medias, repasar, practicar lo que te costó o seguir.
-- **En las lecciones** ve el problema en pantalla y pregunta en vez de dar la respuesta. En ordenador se queda abierto al lado; en el móvil sale al tocarle. Si fallas, dice qué ha visto en tu respuesta («2 de 5 en su sitio», «te has pasado») sin necesidad de IA.
-- **Sin clave de IA** da esos diagnósticos y pistas escritas; con ella, además, se conversa.
-- **Lecciones a medida** de cualquier tema, creadas con tu clave.
-- **Chat**: sabe cómo vas en los cursos y qué te ha costado, admite voz, guarda las conversaciones y recuerda lo importante de una a otra.
-- **Claves**: en **Ajustes** se añade una clave de OpenRouter, Claude, OpenAI o Google AI Studio. La app habla directamente con ese proveedor; no hay ningún servidor de Entropía en medio.
+- **On the home screen** it tells you what is best for you today: finish what you left halfway, review, practice what you found hard or move on.
+- **In the lessons** it sees the problem on screen and asks questions instead of giving the answer. On a computer it stays open at the side; on a phone it appears when you tap it. If you get it wrong, it says what it saw in your answer ("2 out of 5 in place", "you went too far"), with no AI needed.
+- **Without an AI key** it gives those diagnoses and written hints; with one, you can also have a conversation.
+- **Custom lessons** on any topic, created with your key.
+- **Chat**: it knows how your courses are going and what you found hard, accepts voice, saves the conversations and remembers what matters from one to the next.
+- **Keys**: in **Ajustes** (Settings) you add a key from OpenRouter, Claude, OpenAI or Google AI Studio. The app talks directly to that provider; there is no Entropía server in between.
 
-## Probarla en tu ordenador
+## Running it on your computer
 
-No necesita compilación. Con Node instalado:
+There is no build step. With Node installed:
 
 ```bash
-npm start          # sirve la app en http://localhost:5173
-npm test           # pruebas
+npm start          # serves the app at http://localhost:5173
+npm test           # tests
 ```
 
-Funciona sin conexión y se instala como app (PWA). El service worker solo funciona en `localhost` o con `https`. Publicada, la app se abre desde la copia guardada y la versión nueva se aplica sola al cambiar de pantalla; en `localhost` va primero a la red, para ver los cambios al recargar.
+It works offline and installs as an app (PWA). The service worker only runs on `localhost` or over `https`. Once published, the app opens from the saved copy, and a new version applies itself when you change screens; on `localhost` it goes to the network first, so you see changes when you reload.
 
-## Estructura
+## Structure
 
 ```
 index.html, manifest.webmanifest
-sw.js                   caché sin conexión
-css/app.css             base: colores, botones, hojas y chat
-css/learn.css           cursos, juegos y reproductor
-js/app.js               armazón: navegación, ajustes y reparto de acciones
-js/store.js             datos en localStorage
-js/dates.js             fechas locales 'YYYY-MM-DD', semana de lunes a domingo
-js/reminders.js         recordatorio diario
-js/chat.js              pantallas de Kelvin: chat, claves, modelos, voz, historial y memoria
-js/ai-agent.js          qué sabe Kelvin en el chat y cómo se envía la conversación
-js/ai-providers.js      conexión con cada proveedor; ai-keys.js claves; ai-models.js estado de los modelos
-js/ai-sessions.js       historial y memoria; ai-voice.js audio
-js/learn/engine.js      XP, racha, cargas, ligas y repaso (lógica pura)
-js/learn/catalog.js     áreas, rutas y cómo se monta cada sesión
-js/learn/courses/       el contenido de los cursos
-js/learn/checks.js      cómo se corrige cada tipo de problema
-js/learn/figures.js     figuras SVG
-js/learn/widgets.js     piezas interactivas; sims.js simuladores; games.js minijuegos; gens.js generadores
-js/learn/player.js      reproductor de lecciones
-js/learn/tutor.js       Kelvin con IA en las lecciones y lecciones a medida
-js/learn/coach.js       lo que dice Kelvin sin IA: consejos, diagnóstico de respuestas y comentarios
-js/learn/motion.js      animaciones al mover piezas
-js/learn/ui.js          pantallas (inicio, cursos, liga, perfil, bienvenida)
-tests/                  pruebas con node:test
+sw.js                   offline cache
+css/app.css             base: colors, buttons, sheets and chat
+css/learn.css           courses, games and player
+js/app.js               shell: navigation, settings and action dispatch
+js/store.js             data in localStorage
+js/dates.js             local dates 'YYYY-MM-DD', weeks from Monday to Sunday
+js/reminders.js         daily reminder
+js/chat.js              Kelvin's screens: chat, keys, models, voice, history and memory
+js/ai-agent.js          what Kelvin knows in the chat and how the conversation is sent
+js/ai-providers.js      connection to each provider; ai-keys.js keys; ai-models.js model status
+js/ai-sessions.js       history and memory; ai-voice.js audio
+js/learn/engine.js      XP, streak, charges, leagues and review (pure logic)
+js/learn/catalog.js     areas, paths and how each session is put together
+js/learn/courses/       the content of the courses
+js/learn/checks.js      how each type of problem is marked
+js/learn/figures.js     SVG figures
+js/learn/widgets.js     interactive pieces; sims.js simulators; games.js minigames; gens.js generators
+js/learn/player.js      lesson player
+js/learn/tutor.js       Kelvin with AI in the lessons, and custom lessons
+js/learn/coach.js       what Kelvin says without AI: advice, answer diagnosis and comments
+js/learn/motion.js      animations when pieces move
+js/learn/ui.js          screens (home, courses, league, profile, welcome)
+tests/                  tests with node:test
 ```
 
-## Datos
+## Data
 
-Todo vive en el navegador (`localStorage`): el progreso y los ajustes en `entropia:aprender`; las claves, conversaciones y memoria de Kelvin en `entropia:ia`. No hay cuenta ni sincronización entre dispositivos.
+Everything lives in the browser (`localStorage`): progress and settings in `entropia:aprender`; Kelvin's keys, conversations and memory in `entropia:ia`. There is no account and no sync between devices.
 
-Hasta la versión 1.0 la app también llevaba hábitos, proyectos y finanzas (`entropia:v1`). De ahí solo se recoge lo aprendido, el tema y el recordatorio; el resto se queda guardado sin usarse hasta que se pulsa **Ajustes → Borrar todos los datos**. Ese código está en el historial (`a63efd7`).
+Up to version 1.0 the app also handled habits, projects and finances (`entropia:v1`). Only what you learned, the theme and the reminder are taken from there; the rest stays saved and unused until you press **Ajustes → Borrar todos los datos** (Settings → Delete all data). That code is in the history (`a63efd7`).
 
-## Licencias
+## Licenses
 
-Fuentes Inter y Space Grotesk bajo SIL Open Font License 1.1.
+The code is under the [MIT](LICENSE) license. The Inter and Space Grotesk fonts are under the SIL Open Font License 1.1.
